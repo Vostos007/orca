@@ -315,6 +315,24 @@ Before switching HW-work to the target release:
 
 If any requirement is unverified, leave the running service alone.
 
+#### Coordinate the desktop and HW-work
+
+On a Linux or macOS controller with the repository dependencies built, run `prepare` first, then run `cutover` separately with the **same config, deployment ID, and exact version**. Preparing copies and checks the desktop package and stages the server artifact; it does not install either release. Cutover verifies the server before permitting the desktop install. This is separate from the desktop update button.
+
+```bash
+node config/scripts/release/coordinated-deployment/coordinated-deployment.mjs --help
+node config/scripts/release/coordinated-deployment/coordinated-deployment.mjs prepare "$config" "$deployment_id" "$version"
+node config/scripts/release/coordinated-deployment/coordinated-deployment.mjs cutover "$config" "$deployment_id" "$version"
+```
+
+Use a trusted JSON config with `version`, an absolute `stateDirectory` on a private local filesystem, and an absolute `rehearsals` JSON file path. Use one state directory for this desktop/server pair. Set `desktop.package` to the absolute path of the downloaded installer, `server.target` to the configured server identity (for example `HW-work`), and `desktop.sha256` and `server.sha256` to the lowercase SHA-256 pins from a trusted source for that version. Set `desktop.probe`, `desktop.install`, and `server.command` to objects with an absolute `program` path and an `args` array of fixed arguments. These host-specific executables are required and are not bundled. Keep the config, state, evidence, executables, and their logs under operator control; do not put credentials in arguments.
+
+- **Desktop:** The probe takes no extra arguments and returns JSON with the running `version` and `healthy: true`. The install command receives `stagedPackagePath version sha256 expectedCurrentVersion deploymentId`. It must recheck the package and current version before installing, complete the platform-specific install and restart, and report failure with a nonzero exit.
+- **Server:** The command receives `operation target deploymentId version sha256`, plus `expectedCurrentVersion` for `fenced-cutover`. All operations return JSON including `target`, `deploymentId`, `version`, and `sha256` based on verified evidence, not just the input arguments. `prepare` stages without touching the active profile or service; `revalidate` checks the actual staged bytes without changing the service. Both report `staged: true` and `currentVersion`. `fenced-cutover` must revalidate the pinned artifact and incumbent, prove work has finished, and hold the external restart block continuously from before checking shutdown through target readiness. It must refuse unsafe changes on the host itself and report `workComplete`, `oldServiceExited`, `restartBlockHeldThroughVerification`, and `healthy` as `true`, plus the observed `activeVersion`, only after success. `verify` independently reads `activeVersion` and `healthy`. Do not implement the block as an SSH session or a series of unprotected `systemctl` checks; it must survive a lost coordinator connection until the host is reconciled.
+- **Rehearsals:** The evidence file must contain a JSON array of at least two real isolated runs with distinct `id` values, `isolated: true`, `passed: true`, and matching `target`, `version`, `desktopFrom`, `serverFrom`, `desktopSha256`, and `serverSha256` fields. Keep the actual run logs: the script checks the records, not whether the rehearsals really happened.
+
+If a cutover has an uncertain outcome, leave `deployment.lock` in place. Read that deployment’s `state.json` and the adapter logs, then verify both active versions and the server’s restart block before clearing the lock or trying another deployment. The script never retries a possibly completed switch or rolls either machine back automatically.
+
 ---
 
 ## Community &amp; Support
