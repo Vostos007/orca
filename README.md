@@ -333,6 +333,17 @@ Use a trusted JSON config with `version`, an absolute `stateDirectory` on a priv
 
 If a cutover has an uncertain outcome, leave `deployment.lock` in place. Read that deployment’s `state.json` and the adapter logs, then verify both active versions and the server’s restart block before clearing the lock or trying another deployment. The script never retries a possibly completed switch or rolls either machine back automatically.
 
+#### Prepare a Debian archive for HW-work without updating it
+
+`config/scripts/release/coordinated-deployment/hw-work-package-stage.mjs` can stage a downloaded `orca-ide` Debian archive in an existing owner-only directory outside `/opt/orca-ide`. It checks the pinned SHA-256, exact stable release version, and host architecture. Use absolute paths and obtain the checksum from a trusted release source.
+
+```bash
+node config/scripts/release/coordinated-deployment/hw-work-package-stage.mjs prepare "$stage_dir" "$version" "$sha256" "$archive"
+node config/scripts/release/coordinated-deployment/hw-work-package-stage.mjs revalidate "$stage_dir" "$version" "$sha256"
+```
+
+This helper only copies and verifies an archive. It does not extract into the installed release tree, change `current`, talk to systemd, or implement the coordinator’s server cutover command. HW-work still needs a verified way to prevent new work, confirm all affected work is finished, and block independent starts by the worker socket and other restart paths. Do not use the staging receipt as evidence that these checks passed.
+
 ---
 
 ## Community &amp; Support

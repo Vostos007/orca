@@ -68,12 +68,16 @@ async function readResult(command, args, label) {
   }
 }
 
-async function verifyPackage(path, expected) {
+export async function sha256File(path) {
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(path)) {
     hash.update(chunk)
   }
-  if (hash.digest('hex') !== expected) {
+  return hash.digest('hex')
+}
+
+async function verifyPackage(path, expected) {
+  if ((await sha256File(path)) !== expected) {
     throw new Error('Desktop package SHA-256 does not match the release pin')
   }
 }
