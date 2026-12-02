@@ -303,6 +303,18 @@ Pair with your desktop app to monitor and steer your agents from your phone.
 - **iOS:** [Download on the App Store](https://apps.apple.com/us/app/orca-ide/id6766130217)
 - **Android:** [Google Play](https://play.google.com/store/apps/details?id=dev.orca.app) · [Download APK](https://orca.dev/download/android) · [Install guide](https://orca.dev/docs/android-apk)
 
+### Managed orcad deployment on HW-work
+
+The `stageOrcad()` API is install-only. It selects the release artifact, verifies the pinned Node runtime, and uploads the bundle to an isolated versioned slot without reading or changing the active profile, opening an activation transaction, or starting Orca. A staged slot or a merged pull request does not mean HW-work is ready to switch.
+
+Before switching HW-work to the target release:
+
+1. Confirm that the old Orca service has exited and that all work the switch could interrupt has finished. A disconnected SSH session or an empty terminal list does not prove either condition.
+2. Block all external restarts, including systemd, before verifying shutdown. Keep that block in place until the switch is complete. The repeated ownership check during first activation is an extra safeguard, not a substitute for this block.
+3. Complete two isolated end-to-end rehearsal runs using the current and target releases before attempting the live switch.
+
+If any requirement is unverified, leave the running service alone.
+
 ---
 
 ## Community &amp; Support
