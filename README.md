@@ -333,16 +333,23 @@ Use a trusted JSON config with `version`, an absolute `stateDirectory` on a priv
 
 If a cutover has an uncertain outcome, leave `deployment.lock` in place. Read that deployment’s `state.json` and the adapter logs, then verify both active versions and the server’s restart block before clearing the lock or trying another deployment. The script never retries a possibly completed switch or rolls either machine back automatically.
 
-#### Prepare a Debian archive for HW-work without updating it
+#### Prepare a HW-work slot without starting it
 
-`config/scripts/release/coordinated-deployment/hw-work-package-stage.mjs` can stage a downloaded `orca-ide` Debian archive in an existing owner-only directory outside `/opt/orca-ide`. It checks the pinned SHA-256, exact stable release version, and host architecture. Use absolute paths and obtain the checksum from a trusted release source.
+On Debian-compatible Linux, use the checkout with its dependencies available, Python 3.11+ with tar extraction filters, and an existing mode-`0700` directory owned by the staging account outside `/opt/orca-ide`. Use absolute paths, a stable release version, and the archive's SHA-256 from a trusted release source.
+
+1. Run `prepare` to copy the `.deb` and verify its SHA-256, package name, version, and architecture. Save the returned `serverSha256` as `server_sha256`; it comes from the archive, not from a previously extracted tree.
+2. Run `stage-slot` using both hashes. The JSON result includes the absolute `slot` path, named `slot-<version>-<architecture>-<archive-sha256>`.
+3. To check the archive alone, run `revalidate`. To check an existing slot, repeat `stage-slot` with the same arguments.
 
 ```bash
 node config/scripts/release/coordinated-deployment/hw-work-package-stage.mjs prepare "$stage_dir" "$version" "$sha256" "$archive"
+node config/scripts/release/coordinated-deployment/hw-work-package-stage.mjs stage-slot "$stage_dir" "$version" "$sha256" "$server_sha256"
 node config/scripts/release/coordinated-deployment/hw-work-package-stage.mjs revalidate "$stage_dir" "$version" "$sha256"
 ```
 
-This helper only copies and verifies an archive. It does not extract into the installed release tree, change `current`, talk to systemd, or implement the coordinator’s server cutover command. HW-work still needs a verified way to prevent new work, confirm all affected work is finished, and block independent starts by the worker socket and other restart paths. Do not use the staging receipt as evidence that these checks passed.
+`stage-slot` extracts only `opt/Orca` into a private temporary directory. It rejects unsafe archive members, checks both launchers and the extracted server hash, and publishes the slot and `.orca-ide-ok` together without replacing a pre-existing slot. The marker records `version`, `sha256`, and `server_sha256`. A nonzero exit is a refusal, not a usable receipt. If an existing slot fails verification, leave it alone and investigate; the helper does not repair modified slots or verify every extracted file.
+
+This does not run package scripts or binaries, extract into the installed release tree, change `current`, talk to systemd, or implement the coordinator's cutover command. It does not prove HW-run compatibility or safe restart. Run `python3 -I config/scripts/release/coordinated-deployment/hw-work-slot-stage-test.py -v` to check the publication and refusal paths against disposable Debian packages.
 
 #### HW-work cutover guard (not deployed)
 
