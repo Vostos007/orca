@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -137,7 +138,7 @@ def persist(path, record):
             temporary.unlink(missing_ok=True)
 
 
-def transaction(args, root, invoke):
+def transaction(args, root, invoke, observe, compatible):
     operation, deployment, version, extra = request(args)
     path = root / "transaction.json"
     try:
@@ -170,13 +171,19 @@ def transaction(args, root, invoke):
             and valid_process(process) and process_identity(process["pid"]) == process,
             "Could not verify the running release and its Linux process",
         )
+        actual = observe()
+        require(
+            actual["healthy"] is True and actual["activeVersion"] == status["activeVersion"]
+            and actual["process"] == process,
+            "Deployment driver disagrees with independently observed HW-work runtime",
+        )
         return status
 
     if operation == "supports":
         result = driver("resolve")
         return {
             "target": TARGET, "deploymentId": deployment, "version": version,
-            "available": result.get("available") is not False,
+            "available": result.get("available") is not False and compatible(version, result["sha256"]),
         }
 
     if operation == "prepare" and (record is None or record["deploymentId"] != deployment):
@@ -188,6 +195,7 @@ def transaction(args, root, invoke):
         digest = resolved["sha256"]
         staged = driver("prepare", digest, pin=digest)
         require(staged.get("staged") is True, "Exact server package was not staged")
+        require(compatible(version, digest), "Staged release does not support the HW-run socket")
         staged_status = probe(digest)
         active = staged_status["activeVersion"]
         require(version_key(active) <= version_key(version), "Refusing a server downgrade")
@@ -213,6 +221,7 @@ def transaction(args, root, invoke):
             and before["process"] == record.get("incumbentProcess"),
             "Staged package or incumbent process changed",
         )
+        require(compatible(version, digest), "Staged release does not support the HW-run socket")
         record = {**record, "state": "switching", "intentNs": boot_time_ns()}
         persist(path, record)
         switched = driver(
@@ -249,6 +258,7 @@ def transaction(args, root, invoke):
     if operation == "prepare":
         require(state == "prepared" and same_incumbent, "Prepared state changed")
         require(driver("revalidate", digest, pin=digest).get("staged") is True, "Package lost its pin")
+        require(compatible(version, digest), "Staged release does not support the HW-run socket")
         receipt["staged"] = True
     return receipt
 
@@ -267,9 +277,35 @@ def invoke_driver(args):
     return json.loads(result.stdout)
 
 
+def load_worker_probe(*, diagnostic=False):
+    companion = Path(__file__).resolve().with_name("hw-work-worker-probe.py")
+    if not diagnostic:
+        for parent in companion.parents:
+            info = parent.stat()
+            require(info.st_uid == 0 and not info.st_mode & 0o022, "HW-work adapter directory is not trusted")
+    info = companion.lstat()
+    require(
+        stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+        "HW-work worker probe is not trusted",
+    )
+    return runpy.run_path(str(companion))
+
+
+def observe_installed_worker(probe):
+    try:
+        return probe["observe_worker"](process_identity, valid_process)
+    except probe["ProbeError"]:
+        raise
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, subprocess.SubprocessError):
+        raise ValueError("Could not read or validate the live HW-work runtime") from None
+
+
 def main():
     # An SSH forced command parses only validated protocol words, never a shell expression.
     original = os.environ.get("SSH_ORIGINAL_COMMAND")
+    if original is None and sys.argv[1:] == ["--probe-worker"]:
+        print(json.dumps(observe_installed_worker(load_worker_probe(diagnostic=True))))
+        return
     args = original.split() if original is not None else sys.argv[1:]
     operation, *_ = request(args)
     info = ROOT.lstat()
@@ -280,7 +316,10 @@ def main():
     with (ROOT / "lock").open("rb") as lock:
         mode = fcntl.LOCK_SH if operation in ("verify", "supports") else fcntl.LOCK_EX
         fcntl.flock(lock, mode | fcntl.LOCK_NB)
-        print(json.dumps(transaction(args, ROOT, invoke_driver)))
+        probe = load_worker_probe()
+        print(json.dumps(transaction(
+            args, ROOT, invoke_driver, lambda: observe_installed_worker(probe), probe["staged_hw_run_release"],
+        )))
 
 
 if __name__ == "__main__":

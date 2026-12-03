@@ -33,6 +33,7 @@ class AdapterTest(unittest.TestCase):
         self.cutovers = 0
         self.proof = False
         self.staged = True
+        self.compatible = True
         self.disconnect = False
         self.drain = True
         self.leave_incumbent_running = False
@@ -112,7 +113,47 @@ class AdapterTest(unittest.TestCase):
         args = [operation, "HW-work", deployment, version]
         if operation in ("activate", "verify"):
             args += [digest, INCUMBENT]
-        return transaction(args, self.root, self.driver)
+        return transaction(args, self.root, self.driver, self.observe, self.check_compatibility)
+
+    def check_compatibility(self, version, digest):
+        return (version, digest) == (VERSION, DIGEST) and self.compatible
+
+    def observe(self):
+        return {
+            "activeVersion": self.probe_worker(self.worker), "healthy": True,
+            "process": process_identity(self.worker.pid),
+        }
+
+    def test_prepare_rejects_driver_claim_about_another_live_worker(self):
+        unrelated = self.start_worker(INCUMBENT)
+        args = ["prepare", "HW-work", ID, VERSION]
+
+        def driver_claim(command):
+            result = self.driver(command)
+            if command[0] == "verify":
+                return {**result, **override}
+            return result
+
+        for override in ({"process": process_identity(unrelated.pid)}, {"activeVersion": VERSION}):
+            with self.subTest(override=override):
+                with self.assertRaisesRegex(ValueError, "disagrees with independently observed"):
+                    transaction(args, self.root, driver_claim, self.observe, self.check_compatibility)
+                self.assertFalse(self.journal.exists())
+        self.assertEqual(self.cutovers, 0)
+
+    def test_missing_hw_run_capability_blocks_staging_and_activation(self):
+        self.compatible = False
+        self.assertFalse(self.call("supports")["available"])
+        with self.assertRaisesRegex(ValueError, "does not support the HW-run socket"):
+            self.call("prepare")
+        self.assertFalse(self.journal.exists())
+        self.compatible = True
+        self.call("prepare")
+        self.compatible = False
+        with self.assertRaisesRegex(ValueError, "does not support the HW-run socket"):
+            self.call("activate")
+        self.assertEqual(json.loads(self.journal.read_text())["state"], "prepared")
+        self.assertEqual(self.cutovers, 0)
 
     def test_verified_switch_and_exact_idempotence(self):
         self.assertFalse(self.call("supports", version="1.4.286")["available"])
