@@ -233,7 +233,11 @@ export function registerUpdaterHandlers(): void {
     return checkForUpdatesFromMenu(options)
   })
   ipcMain.handle('updater:download', () => downloadUpdate())
-  ipcMain.handle('updater:quitAndInstall', () => quitAndInstall())
+  ipcMain.handle('updater:quitAndInstall', (event) => {
+    assertTrustedUpdaterRecoverySender(event)
+    ensureAutoUpdaterConfigured()
+    return quitAndInstall()
+  })
   ipcMain.handle('updater:dismissNudge', () => dismissNudge())
   ipcMain.handle('updater:dismissAvailableUpdate', () => dismissAvailableUpdate())
   ipcMain.handle('updater:snoozeRequiredUpdate', (event) => {

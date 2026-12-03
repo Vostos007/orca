@@ -56,24 +56,12 @@ export type UpdaterSetupOptions = {
 }
 
 export class UpdaterSetup extends UpdaterDownloadInstall {
-  checkForUpdates(): void {
-    this.checkForUpdatesInBackground()
-  }
-
   checkForUpdatesFromMenu(options?: UpdateCheckOptions): void {
     super.checkForUpdatesFromMenu(options)
   }
 
   downloadUpdate(automatic = false): void {
     super.downloadUpdate(automatic)
-  }
-
-  applyAutomaticUpdatesSetting(): void {
-    if (this.currentStatus.state === 'downloaded' && !this.currentStatus.installing) {
-      this.publishDownloadStatus(this.currentStatus)
-    } else {
-      this.downloadAvailableUpdateAutomatically()
-    }
   }
 
   override quitAndInstall(
@@ -175,6 +163,7 @@ export class UpdaterSetup extends UpdaterDownloadInstall {
     }
 
     const autoUpdater = this.getAutoUpdater()
+    this.configureHwWorkUpdate()
     configureMacShipItScheduling()
     // Start automatic downloads after Orca publishes the offer and finishes release checks.
     autoUpdater.autoDownload = false
@@ -184,7 +173,9 @@ export class UpdaterSetup extends UpdaterDownloadInstall {
     }
     // Implicit quit install requires interactive mode and an explicit non-root/AppImage marker; serve requires handoff.
     this.implicitInstallOnQuit =
-      this.updateInstallMode === 'interactive' && getLinuxPackageType() === 'non-root'
+      !this.hwWorkUpdate &&
+      this.updateInstallMode === 'interactive' &&
+      getLinuxPackageType() === 'non-root'
     autoUpdater.autoInstallOnAppQuit = false
     this.applyTeamPolicyBeforeQuit()
     // MacUpdater ignores quitAndInstall arguments; only the surviving CLI supervisor may relaunch serve.
