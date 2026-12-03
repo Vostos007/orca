@@ -26,6 +26,8 @@ export function createOrcadRuntimeRpcServer(
       pairingAddress: options.pairingAddress ?? null
     },
     webClientRoot: resolveOrcadWebClientRoot(options.webClientRoot),
-    ...orcadWsPortOptions(options.port)
+    ...(options.inheritedWebSocketFd === undefined
+      ? orcadWsPortOptions(options.port)
+      : { wsPort: options.port, inheritedWebSocketFd: options.inheritedWebSocketFd })
   })
 }

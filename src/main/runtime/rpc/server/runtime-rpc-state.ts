@@ -61,6 +61,7 @@ export class RuntimeRpcState {
   protected readonly platform: NodeJS.Platform
   protected readonly enableWebSocket: boolean
   protected readonly wsPort: number
+  protected readonly inheritedWebSocketFd: number | undefined
   protected readonly preferPinnedWsPort: boolean
   protected readonly requirePinnedWsPort: boolean
   protected readonly exposeNetworkByDefault: boolean
@@ -140,6 +141,7 @@ export class RuntimeRpcState {
     platform = process.platform,
     enableWebSocket = false,
     wsPort = DEFAULT_WS_PORT,
+    inheritedWebSocketFd,
     preferPinnedWsPort = false,
     requirePinnedWsPort = false,
     exposeNetworkByDefault = false,
@@ -164,6 +166,7 @@ export class RuntimeRpcState {
     this.platform = platform
     this.enableWebSocket = enableWebSocket
     this.wsPort = wsPort
+    this.inheritedWebSocketFd = inheritedWebSocketFd
     this.preferPinnedWsPort = preferPinnedWsPort
     this.requirePinnedWsPort = requirePinnedWsPort
     this.exposeNetworkByDefault = exposeNetworkByDefault

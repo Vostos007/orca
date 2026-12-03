@@ -4,6 +4,7 @@ import { expect } from '@stablyai/playwright-test'
 import { focusActiveTerminalInput } from '../terminal/input/terminal'
 import { waitForTerminalOutput } from '../terminal/layout/terminal-pane-operations'
 import type { BuiltInWindowsTerminalShell } from '../../../src/shared/shell/launch/windows-terminal-shell'
+import { quotePosixShellUnlessPlain } from '../../../src/shared/shell/launch/shell-argument-quoting'
 
 export const GOLDEN_STUB_READY_MARKER = 'GOLDEN_STUB_AGENT_READY'
 export const GOLDEN_STUB_EXIT_MARKER = 'GOLDEN_STUB_AGENT_EXITED'
@@ -33,20 +34,31 @@ export async function configureGoldenStubAgent(
   } = {}
 ): Promise<void> {
   const agent = options.agent ?? 'codex'
+  const command =
+    process.platform === 'win32'
+      ? 'golden-stub-agent'
+      : [process.execPath, path.join(fixtureDir, 'golden-stub-agent.js')]
+          .map(quotePosixShellUnlessPlain)
+          .join(' ')
   await page.evaluate(
-    async ({ agent, agentArgs, windowsShell }) => {
+    async ({ agent, agentArgs, command, windowsShell }) => {
       const store = window.__store
       if (!store) {
         throw new Error('Orca store is unavailable')
       }
       await store.getState().updateSettings({
         defaultTuiAgent: agent,
-        agentCmdOverrides: { [agent]: 'golden-stub-agent' },
+        agentCmdOverrides: { [agent]: command },
         agentDefaultArgs: { [agent]: agentArgs },
         ...(windowsShell ? { terminalWindowsShell: windowsShell } : {})
       })
     },
-    { agent, agentArgs: options.agentArgs ?? '', windowsShell: options.windowsShell ?? null }
+    {
+      agent,
+      agentArgs: options.agentArgs ?? '',
+      command,
+      windowsShell: options.windowsShell ?? null
+    }
   )
 }
 

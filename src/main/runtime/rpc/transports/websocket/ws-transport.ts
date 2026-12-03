@@ -13,7 +13,7 @@ import {
   type WebSocketMessageHandler
 } from './node-websocket-lifecycle'
 import { RemoteRuntimeServerHeartbeat } from './remote-runtime-server-heartbeat'
-import { assertPortNotShadowingListener } from './shadowed-port-probe'
+import { listenWebSocketHttpServer } from './ws-http-listener'
 import { REMOTE_RUNTIME_MAX_INBOUND_FRAME_BYTES } from '../../../../../shared/remote-runtime/remote-runtime-memory-limits'
 import {
   classifyNetworkSource,
@@ -37,6 +37,7 @@ const HEARTBEAT_INTERVAL_MS = 15_000
 export type WebSocketTransportOptions = {
   host: string
   port: number
+  inheritedFd?: number
   // Why: test-only override. Production uses HEARTBEAT_INTERVAL_MS.
   heartbeatIntervalMs?: number
   // Suspend tests advance wall time independently from timer callbacks.
@@ -60,6 +61,7 @@ export type WebSocketTransportOptions = {
 export class WebSocketTransport implements RpcTransport {
   private readonly host: string
   private readonly port: number
+  private readonly inheritedFd: number | undefined
   private readonly heartbeat: RemoteRuntimeServerHeartbeat
   private readonly preAuthTimeoutMs: number
   private readonly staticRoot: string | undefined
@@ -88,6 +90,7 @@ export class WebSocketTransport implements RpcTransport {
   constructor({
     host,
     port,
+    inheritedFd,
     heartbeatIntervalMs,
     heartbeatNow,
     preAuthTimeoutMs,
@@ -100,6 +103,7 @@ export class WebSocketTransport implements RpcTransport {
   }: WebSocketTransportOptions) {
     this.host = host
     this.port = port
+    this.inheritedFd = inheritedFd
     this.heartbeat = new RemoteRuntimeServerHeartbeat(
       heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS,
       heartbeatNow,
@@ -171,6 +175,10 @@ export class WebSocketTransport implements RpcTransport {
     if (this.wss) {
       return
     }
+    if (this.inheritedFd !== undefined) {
+      await this.tryListen(this.port, this.inheritedFd)
+      return
+    }
     if (this.requirePinnedPort) {
       await this.tryListen(this.port).catch((error: unknown) => {
         throw isPortListenFallbackError(error, this.port)
@@ -219,25 +227,17 @@ export class WebSocketTransport implements RpcTransport {
   }
 
   // Attach WSS after successful listen or EADDRINUSE becomes an uncatchable re-emitted exception.
-  private async tryListen(port: number): Promise<void> {
-    await assertPortNotShadowingListener(this.host, port)
+  private async tryListen(port: number, inheritedFd?: number): Promise<void> {
     // Without an HTTP request listener, plain HTTP hangs instead of receiving 404 (#30100).
-    const httpServer = createHttpServer(
-      this.staticRoot ? createStaticWebClientHandler(this.staticRoot) : answerWithoutWebClient
-    )
-
-    await new Promise<void>((resolve, reject) => {
-      httpServer.once('error', reject)
-      httpServer.listen(port, this.host, () => {
-        httpServer.off('error', reject)
-        resolve()
-      })
-    })
-
-    // Post-upgrade WS cap cannot bound raw TCP descriptors.
+    const answer = this.staticRoot
+      ? createStaticWebClientHandler(this.staticRoot)
+      : answerWithoutWebClient
+    const httpServer = createHttpServer()
+    let accepting = false
     httpServer.maxConnections = WEBSOCKET_TRANSPORT_MAX_TCP_CONNECTIONS
-    httpServer.on('connection', (socket) => {
+    httpServer.prependListener('connection', (socket) => {
       if (
+        !accepting ||
         this.sourceGuard?.admit(socket.remoteAddress) === false ||
         !this.sourceCap.admit(socket)
       ) {
@@ -245,6 +245,9 @@ export class WebSocketTransport implements RpcTransport {
       }
     })
 
+    await listenWebSocketHttpServer(httpServer, this.host, port, inheritedFd)
+
+    httpServer.on('request', answer)
     const wss = new WebSocketServer({
       server: httpServer,
       maxPayload: WEBSOCKET_TRANSPORT_MAX_MESSAGE_BYTES
@@ -265,6 +268,7 @@ export class WebSocketTransport implements RpcTransport {
     this.httpServer = httpServer
     this.wss = wss
     this.releaseTunnelReservation = reserveBrowserTunnelOrcaListenerPort(this.resolvedPort)
+    accepting = true
   }
 
   async stop(): Promise<void> {

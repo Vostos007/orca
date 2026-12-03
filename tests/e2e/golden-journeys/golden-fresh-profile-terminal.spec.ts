@@ -37,6 +37,10 @@ test('fresh profile opens a live Home terminal @golden', async ({ electronApp, o
   const homePath = await electronApp.evaluate(({ app }) => app.getPath('home'))
   await waitForActiveWorktree(orcaPage)
   await ensureTerminalVisible(orcaPage, 30_000)
+  // Onboarding may also open a detected agent; terminal commands belong in the shell tab.
+  await orcaPage
+    .getByRole('button', { name: 'Terminal 1 Close tab Terminal 1', exact: true })
+    .click()
   await waitForActiveTerminalManager(orcaPage, 30_000)
   const ptyId = await waitForActivePanePtyId(orcaPage, 30_000)
   await expect.poll(() => orcaPage.evaluate((id) => window.api.pty.hasPty(id), ptyId)).toBe(true)
