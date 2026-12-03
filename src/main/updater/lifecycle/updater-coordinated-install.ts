@@ -91,7 +91,8 @@ export abstract class UpdaterCoordinatedInstall extends UpdaterCheckState {
       }
       return pinnedTag
     }
-    for (const tag of tags) {
+    const newerTags = tags.filter((tag) => compareVersions(normalizeTagToVersion(tag), current) > 0)
+    for (const tag of newerTags) {
       if (!this.isActiveUpdateCheckAttempt(attemptId)) {
         return null
       }
@@ -112,7 +113,7 @@ export abstract class UpdaterCoordinatedInstall extends UpdaterCheckState {
       // Once a cutover can start, the adapter and its journal own the timeout.
       this.clearUpdateCheckStallTimer()
       await updater.alignRunningDesktop(current)
-    } else if (tags.length) {
+    } else if (newerTags.length) {
       throw new Error('No compatible stable release is available on HW-work')
     }
     return null
