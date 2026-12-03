@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import type { UpdateStatus } from '../../../shared/updater/update-status-types'
 import { recordUpdaterLifecycle } from '../updater-lifecycle-diagnostics'
-import { isExternallyManagedLinuxInstall } from '../linux-package/linux-update-package-type'
+import { probeExternallyManagedLinuxInstall } from '../linux-package/linux-update-package-type'
 import { compareVersions } from '../releases/updater-fallback'
 import {
   fetchNewerReleaseTagsWithReadiness,
@@ -38,7 +38,7 @@ export abstract class UpdaterCoordinatedInstall extends UpdaterCheckState {
       this.hwWorkUpdate &&
       !options.includePrerelease &&
       !options.releaseFilter &&
-      !isExternallyManagedLinuxInstall()
+      !(await probeExternallyManagedLinuxInstall())
     const result = await fetchNewerReleaseTagsWithReadiness(
       current,
       coordinated ? 6 : options.includePrerelease ? 2 : 1,
