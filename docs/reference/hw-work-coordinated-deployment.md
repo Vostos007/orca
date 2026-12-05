@@ -47,3 +47,37 @@ The packaged fixture expects a challenge on the correct inherited descriptor, re
 If the artifact, worker identity, HW-run challenge, or workload evidence cannot be verified, stop. Do not substitute HTTP readiness or bypass the guard. If the outcome is unknown, preserve the journal, driver receipt or logs, and restart fence. Do not clear the marker or retry cutover as a new deployment. The original outcome must be recovered using `verify` or escalated to the fence owner.
 
 Keep production updates disabled until successful cutover and interruption rehearsals pass with a real driver and a stable compatible package.
+
+## Server-only switch
+
+[`hw-work-server-switch.mjs`](../../config/scripts/release/coordinated-deployment/hw-work-server-switch.mjs) does not use the desktop adapter or its driver contract. As root on a Debian-compatible bench, run it with `switch`, `recover`, or `rollback`, followed by the absolute JSON config path and deployment ID. The config requires `pointer` (the existing release symlink), `stageDirectory` (the owner-only directory from `prepare`), `version`, `sha256`, `serverSha256`, `authority` (an absolute executable path), and `workloads` (additional enrolled sources, or `[]`). Keep all privileged code and configuration in protected root-owned paths; never install the fixture authority as a system service.
+
+The authority takes one action argument, reads a JSON request on stdin, and returns a JSON object on stdout:
+
+- `observe`: report `quiescent`, `fenceId` (or `null`), and `incumbentId` (or `null` only once the worker and its affected children are confirmed stopped). A serving worker also reports `slot`, `serverSha256`, `rpcReady`, and `hwRunReady`. Bind the identity to the actual launcher and serving process, not a reusable PID, and independently verify both RPC and HW-run.
+- `fence`: persist the restart and admission barrier for the given `leaseId`, then return the fresh [drain evidence](../../config/scripts/release/coordinated-deployment/hw-work-drain.mjs) for this process and every affected workload source. The barrier must survive driver and host interruption and remain closed until explicitly released, even if the advertised evidence window expires.
+- `stop`, `start`, `release`: act only under that lease. Stop only the pinned worker. Start only `target` through the closed barrier; the authority must launch the exact verified package or a verified materialization of it, not a version-only lookup. Release only when `verifiedProcess` still matches the independently verified serving worker. Do not allow concurrent or delayed operations to invalidate an `observe` result.
+
+The driver rechecks the Debian archive and server entry point before fencing, serializes changes using the release-directory lock, and stores `.orca-server-switch.json` next to the pointer. If a switch is interrupted, preserve the journal and fence. Run `recover` with the _original_ ID and unchanged configuration. It verifies an existing outcome without replaying stop or start. `rollback` is explicit and only works while that transaction's fence is held and the service is confirmed stopped; it restarts the pinned incumbent, not an arbitrary older package. If neither succeeds, escalate to the fence owner.
+
+### Rehearse the server switch
+
+On a disposable Debian host, set `INCUMBENT_RELEASE` to the staged `1.4.274` release directory and `INCUMBENT_ARTIFACT` to its assembled Node runtime. Set `CANDIDATE_ARTIFACT` to the Node runtime assembled from the custom `1.4.288` DEB, `CANDIDATE_DEB` to that archive, and `CANDIDATE_SHA256` to its independently recorded digest. An official DEB with the same version is not a substitute. Each artifact directory must contain `orcad-server.js` and `.runtime-node`, with the pinned Node installation under the sibling `runtimes/` directory.
+
+With the repository dependencies installed, run from the checkout as root on the bench:
+
+```bash
+suite=config/scripts/release/coordinated-deployment
+logs=$(mktemp -d)
+for case in normal-1 normal-2 recover-1 recover-2; do
+  timeout 900 python3 -I "$suite/hw-work-server-switch-fixture.py" \
+    "$(command -v node)" "$INCUMBENT_RELEASE" "$INCUMBENT_ARTIFACT" \
+    "$CANDIDATE_ARTIFACT" "$CANDIDATE_DEB" "$CANDIDATE_SHA256" \
+    "$logs/$case.log" "${case%-*}" || break
+done
+printf 'Worker logs: %s\n' "$logs"
+```
+
+All four cases must pass. The fixture uses a disposable pointer, profile, and sockets. Expect refusal for a locked release directory, a corrupt archive, a wrong server digest, and an active enrolled job. Verify that rollback returns to `1.4.274`, and that both `normal` and `recover` end with `1.4.288` serving local RPC and HW-run. Recovery must keep the same candidate process without replaying the start.
+
+The bench job does not prove production workload coverage. Do not wire this command into a production timer until a host authority can cover every admission and restart path, and all release writers use the same lock.
