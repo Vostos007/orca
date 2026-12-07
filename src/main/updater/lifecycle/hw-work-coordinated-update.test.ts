@@ -22,6 +22,7 @@ afterEach(async () => {
 
 function adapter() {
   let activeVersion = from
+  let preparations = 0
   let cutovers = 0
   let request: string[] | undefined
   let workPreserved = true
@@ -32,6 +33,7 @@ function adapter() {
     new HwWorkCoordinatedUpdate(journal, async (operation, args) => {
       const [deploymentId, version] = args
       if (operation === 'prepare') {
+        preparations++
         request = [deploymentId, version, sha256, from]
       } else {
         expect(args).toEqual(request)
@@ -68,6 +70,7 @@ function adapter() {
     })
   return {
     create,
+    preparations: () => preparations,
     cutovers: () => cutovers,
     refuseStaging: () => (staged = false),
     omitWorkProof: () => (workPreserved = false),
@@ -83,6 +86,18 @@ test('allows the desktop only after the same release is verified and clears on r
   await server.create().reconcile(target)
   expect(server.cutovers()).toBe(1)
   await expect(readFile(journal)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+test('shares one deployment for duplicate requests and holds a competing version', async () => {
+  const server = adapter()
+  const updater = server.create()
+  const initial = updater.allowDesktopInstall(from, target)
+  const duplicate = updater.allowDesktopInstall(from, target)
+  const competing = updater.allowDesktopInstall(from, '1.4.286')
+
+  await Promise.all([initial, duplicate, expect(competing).rejects.toThrow('already in progress')])
+  expect(server.preparations()).toBe(1)
+  expect(server.cutovers()).toBe(1)
 })
 
 test('refuses an unavailable package before activation and never blesses an unproven cutover', async () => {
