@@ -49,6 +49,10 @@ function verifiedCutover(receipt: z.infer<typeof receiptSchema>, attempt: Journa
 }
 
 export class HwWorkCoordinatedUpdate {
+  private alignment:
+    | { from: string; version: string; reconcile: boolean; result: Promise<void> }
+    | undefined
+
   constructor(
     private readonly journalPath: string,
     private readonly invoke: Invoke
@@ -81,12 +85,11 @@ export class HwWorkCoordinatedUpdate {
     if (compareVersions(version, fromVersion) <= 0) {
       throw new Error('Desktop already runs this release or a newer one')
     }
-    await this.align(fromVersion, version)
+    await this.runAlignment(fromVersion, version, false)
   }
 
   async alignRunningDesktop(version: string): Promise<void> {
-    await this.align(version, version)
-    await this.reconcile(version)
+    await this.runAlignment(version, version, true)
   }
 
   async supports(version: string): Promise<boolean> {
@@ -101,6 +104,28 @@ export class HwWorkCoordinatedUpdate {
       })
       .parse(await this.invoke('supports', [id, version]))
     return result.available
+  }
+
+  private async runAlignment(from: string, version: string, reconcile: boolean): Promise<void> {
+    const active = this.alignment
+    if (active) {
+      if (active.from !== from || active.version !== version || active.reconcile !== reconcile) {
+        throw new Error(`An HW-work update to ${active.version} is already in progress`)
+      }
+      return active.result
+    }
+
+    const result = this.align(from, version).then(async () => {
+      if (reconcile) {
+        await this.reconcile(version)
+      }
+    })
+    this.alignment = { from, version, reconcile, result }
+    try {
+      await result
+    } finally {
+      this.alignment = undefined
+    }
   }
 
   private async align(fromVersion: string, version: string): Promise<void> {
