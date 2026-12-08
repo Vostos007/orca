@@ -219,7 +219,7 @@ export function sendPointToPointMessage(args: {
   }
   const committed =
     messageType === 'worker_done'
-      ? db.commitWorkerDoneMessageMutation(commitMessage)
+      ? db.commitMessageMutation('workerDone', commitMessage)
       : commitMessage()
   if (params.interrupt) {
     // The Stop binds to the Dispatch the sender named; routing may have moved the mail elsewhere.

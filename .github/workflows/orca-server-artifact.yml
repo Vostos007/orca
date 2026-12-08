@@ -21,6 +21,14 @@ on:
         description: Build standalone Bun zero-Node server tarball instead of pinned Node
         type: boolean
         default: false
+      require_hw_run:
+        description: Require the packaged Node server to pass the signed HW-run socket fixture
+        type: boolean
+        default: false
+      upstream_release:
+        description: Stable upstream vX.Y.Z tag, or latest, to integrate before building HW-work
+        type: string
+        default: ''
   # Releases pass the qualified template this run already built, so the tarball ships its exact bytes.
   workflow_call:
     inputs:
@@ -36,9 +44,13 @@ on:
         description: Build standalone Bun zero-Node server tarball when building a host slot
         type: boolean
         default: false
+      require_hw_run:
+        description: Require the packaged Node server to pass the signed HW-run socket fixture
+        type: boolean
+        default: false
     outputs:
       packed:
-        description: "'true' when both tarballs were packed and passed the smoke"
+        description: "'true' when both tarballs were packed and passed the required checks"
         value: ${{ jobs.package.outputs.packed }}
 
 permissions:
@@ -49,8 +61,40 @@ concurrency:
   cancel-in-progress: ${{ !inputs.ref }}
 
 jobs:
+  upstream:
+    if: inputs.upstream_release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Pin the upstream release commit
+        id: tag
+        env:
+          UPSTREAM_RELEASE: ${{ inputs.upstream_release }}
+        run: |
+          if [[ "$UPSTREAM_RELEASE" == latest ]]; then
+            UPSTREAM_RELEASE=$(curl --fail --silent --show-error --max-time 20 \
+              https://api.github.com/repos/stablyai/orca/releases/latest | jq -er '.tag_name')
+          fi
+          if [[ ! "$UPSTREAM_RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Use a stable upstream tag such as v1.4.295."
+            exit 1
+          fi
+          ref="refs/tags/$UPSTREAM_RELEASE"
+          refs=$(git ls-remote --exit-code https://github.com/stablyai/orca.git "$ref" "$ref^{}")
+          sha=$(awk -v ref="$ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { commit = $1 }
+            END { print (commit == "" ? tag : commit) }' <<< "$refs")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'tag=%s\nsha=%s\n' "$UPSTREAM_RELEASE" "$sha" >> "$GITHUB_OUTPUT"
+
   package:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    needs: upstream
+    if: >-
+      !cancelled() &&
+      (!inputs.upstream_release || needs.upstream.result == 'success') &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     strategy:
       fail-fast: false
       matrix:
@@ -68,12 +112,39 @@ jobs:
       ORCA_BACKGROUND_LAUNCH: '1'
       TARGET: linux-${{ matrix.arch }}-glibc
     outputs:
-      packed: ${{ steps.smoke.outcome == 'success' }}
+      packed: ${{ steps.smoke.outcome == 'success' && (!(inputs.require_hw_run || inputs.upstream_release) || steps.hw-run-smoke.outcome == 'success') }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+          fetch-depth: ${{ inputs.upstream_release && '0' || '1' }}
+      - name: Integrate the upstream release tag
+        if: inputs.upstream_release
+        env:
+          UPSTREAM_RELEASE: ${{ needs.upstream.outputs.tag }}
+          UPSTREAM_SHA: ${{ needs.upstream.outputs.sha }}
+        run: |
+          git fetch --no-tags https://github.com/stablyai/orca.git "refs/tags/$UPSTREAM_RELEASE"
+          upstream_sha=$(git rev-parse "FETCH_HEAD^{commit}")
+          test "$upstream_sha" = "$UPSTREAM_SHA"
+          integration_sha=$(git rev-parse HEAD)
+          git -c user.name="Orca artifact CI" -c user.email="orca-artifact@users.noreply.github.com" \
+            merge --no-edit "$upstream_sha"
+          test "v$(node -p 'require("./package.json").version')" = "$UPSTREAM_RELEASE"
+          {
+            echo "HW-work integration source: $integration_sha"
+            echo "Upstream release source: $upstream_sha"
+            echo "Candidate source tree: $(git rev-parse HEAD^{tree})"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Require the HW-run fixture and Node package when requested
+        if: inputs.require_hw_run || inputs.upstream_release
+        env:
+          STANDALONE_BUN: ${{ inputs.standalone_bun }}
+        run: |
+          test "$STANDALONE_BUN" != true
+          test -f config/scripts/orcad-distribution/server-artifact/pack-orcad-server-artifact.mjs
+          test -f config/scripts/release/coordinated-deployment/hw-work-hw-run-fixture.py
       # A release cut from a ref older than this workflow has nothing to pack; skip instead of failing.
       - name: Check the ref can pack the tarball
         id: supported
@@ -87,6 +158,10 @@ jobs:
         if: steps.supported.outputs.supported == 'true'
         with:
           cache-pnpm-store: ${{ !inputs.ref }}
+      - name: Test signed HW-run requests and admission
+        if: inputs.require_hw_run || inputs.upstream_release
+        run: |
+          pnpm test src/main/runtime/orchestration/hw-run-admission.test.ts src/main/runtime/orchestration/hw-run-runtime-socket.test.ts
       - name: Use the qualified release template
         if: steps.supported.outputs.supported == 'true' && inputs.template_artifact != ''
         uses: actions/download-artifact@v8
@@ -150,6 +225,14 @@ jobs:
               '
             echo '::endgroup::'
           done
+      - name: Verify HW-run on the packaged server
+        id: hw-run-smoke
+        if: inputs.require_hw_run || inputs.upstream_release
+        run: |
+          bench=$(mktemp -d "$RUNNER_TEMP/orca-hw-run-package.XXXXXXXX")
+          trap 'rm -rf -- "$bench"' EXIT
+          tar -xzf "out/orca-server/orca-server-linux-${{ matrix.arch }}.tar.gz" -C "$bench" --strip-components=1
+          sudo -n python3 -I config/scripts/release/coordinated-deployment/hw-work-hw-run-fixture.py --artifact "$bench/orcad"
       - uses: actions/upload-artifact@v7
         if: steps.supported.outputs.supported == 'true'
         with:

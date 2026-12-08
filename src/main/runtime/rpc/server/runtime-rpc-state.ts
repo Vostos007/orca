@@ -70,6 +70,7 @@ export class RuntimeRpcState {
   protected readonly platform: NodeJS.Platform
   protected readonly enableWebSocket: boolean
   protected readonly wsPort: number
+  protected readonly inheritedWebSocketFd: number | undefined
   protected readonly preferPinnedWsPort: boolean
   protected readonly requirePinnedWsPort: boolean
   protected readonly exposeNetworkByDefault: boolean
@@ -168,6 +169,7 @@ export class RuntimeRpcState {
     platform = process.platform,
     enableWebSocket = false,
     wsPort = DEFAULT_WS_PORT,
+    inheritedWebSocketFd,
     preferPinnedWsPort = false,
     requirePinnedWsPort = false,
     exposeNetworkByDefault = false,
@@ -198,6 +200,7 @@ export class RuntimeRpcState {
     this.enableWebSocket = enableWebSocket
     this.candidateFenced = fenceUntilCommitted
     this.wsPort = wsPort
+    this.inheritedWebSocketFd = inheritedWebSocketFd
     this.preferPinnedWsPort = preferPinnedWsPort
     this.requirePinnedWsPort = requirePinnedWsPort
     this.exposeNetworkByDefault = exposeNetworkByDefault
@@ -233,10 +236,8 @@ export class RuntimeRpcState {
     if (!observer) {
       return
     }
-    const {
-      device: { pairingReach },
-      transport
-    } = socket
+    const { pairingReach } = socket.device
+    const { transport } = socket
     if (
       pairingReach !== 'this-computer' &&
       (transport.transport === 'relay' ||
