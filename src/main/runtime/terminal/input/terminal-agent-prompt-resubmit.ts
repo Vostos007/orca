@@ -1,4 +1,3 @@
-import { OrcaRuntimeWithTitlelessPaneAgentIdentity } from '../wait/titleless-pane-agent-identity'
 import type { RuntimeAgentPromptWriteOptions } from './agent-prompt-write-options'
 import {
   AGENT_PROMPT_SUBMIT,
@@ -18,6 +17,7 @@ import {
   verifyDeferredPointerOnProviderScreen,
   type DeferredPointerComposerState
 } from './agent-composer-draft-reader'
+import { OrcaRuntimeWithAcknowledgedAgentPromptInput } from './terminal-agent-prompt-acknowledged-write'
 
 /** How often a held prompt is re-read when the agent sets no blind-retry delay. */
 const HELD_PROMPT_RECHECK_MS = 1000
@@ -47,7 +47,7 @@ function armsOpenCodePasteRetry(held: HeldAgentPrompt): boolean {
   )
 }
 
-export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntimeWithTitlelessPaneAgentIdentity {
+export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntimeWithAcknowledgedAgentPromptInput {
   /** The extra Enters a send waits for; OpenCode's paste retry runs on after the send instead. */
   protected resubmitHeldAgentPromptForSend(
     ptyId: string,
@@ -236,7 +236,18 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
           return resubmits
         }
         held.assertWritable?.()
-        if (!this.ptyController?.write(ptyId, AGENT_PROMPT_SUBMIT, options.inputKind)) {
+        // A fenced send's retry Enter clears the same acknowledged-write fence as its first Enter;
+        // a refusal or unverifiable settlement stops the retries instead of a blind write.
+        const settlement = await this.settleAcknowledgedAgentPromptInput(
+          ptyId,
+          AGENT_PROMPT_SUBMIT,
+          options
+        )
+        if (settlement === null) {
+          if (!this.ptyController?.write(ptyId, AGENT_PROMPT_SUBMIT, options.inputKind)) {
+            return resubmits
+          }
+        } else if (settlement.outcome !== 'accepted') {
           return resubmits
         }
         resubmits += 1

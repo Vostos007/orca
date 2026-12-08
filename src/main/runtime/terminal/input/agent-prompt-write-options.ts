@@ -28,10 +28,9 @@ export type RuntimeAgentPromptWriteOptions = Omit<
   expectedBinding?: AgentPromptExpectedBinding
   /** Prove every body/Enter write reached the live PTY (an acknowledged provider write) before it counts as delivered. */
   acknowledgeWrite?: true
-  /** The body is already in the composer from a withheld prior send; Enter is the only write this send makes. */
-  bodyAlreadyPasted?: true
-  /** Runs once the body chunks are written and acknowledged, before Enter; a withheld replay skips re-pasting. */
-  onBodyWritten?: () => void
+  /** Fires right before this send throws with bytes already written or delivery otherwise unprovable,
+   *  so the caller can persist the ambiguous state before the failure surfaces. */
+  onDeliveryUncertain?: () => void
   /** Leave the paste unsent when a dialog shows after it, rather than answer the dialog with Enter. */
   withholdSubmitOnDialog?: boolean
   /** Run on accepted Enter write, including OMP paste framing; later abort cannot undo submitted text. */

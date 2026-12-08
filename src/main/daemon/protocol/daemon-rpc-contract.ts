@@ -90,8 +90,19 @@ export type WriteRequest = {
   payload: {
     sessionId: string
     data: string
-    /** Refuse the write when the live session's incarnation differs; omitted stays backwards compatible. */
-    expectedIncarnationId?: string
+  }
+}
+
+// Why a dedicated method: a surviving older v73 daemon silently ignores an unknown `write` payload
+// field, so only an unknown request type makes it refuse a fenced write before any byte lands.
+export type WriteFencedRequest = {
+  id: string
+  type: 'write_fenced'
+  payload: {
+    sessionId: string
+    data: string
+    /** Refuse the write when the live session's incarnation differs. */
+    expectedIncarnationId: string
   }
 }
 
@@ -262,6 +273,7 @@ export type DaemonRequest =
   | HistorySeedProtocol.TerminalHistorySeedTransferRequest
   | CancelCreateOrAttachRequest
   | WriteRequest
+  | WriteFencedRequest
   | ResizeRequest
   | PausePtyRequest
   | ResumePtyRequest

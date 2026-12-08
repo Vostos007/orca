@@ -67,10 +67,8 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
     const submitWithPaste = agentPromptSubmitJoinsPasteFrame(
       pty?.foregroundAgent ?? pty?.launchAgent
     )
-    // A submit-only replay cannot join a paste that already happened, so it never takes the OMP frame.
-    const joinsSubmit = submitWithPaste && options.bodyAlreadyPasted !== true
     const waitTextCache: AgentPromptWaitTextCache = {}
-    const preSubmitBaseline = joinsSubmit
+    const preSubmitBaseline = submitWithPaste
       ? this.getAgentPromptActivity(handle, ptyId, waitTextCache)
       : undefined
     const { assertWritable, beforeWrite } = this.createAgentPromptWritabilityGuard(
@@ -91,7 +89,6 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
       OrcaRuntimeWithCreateAgentPromptRenderGate['createAgentPromptRenderGate']
     > = null
     try {
-      await beforeWrite(admissionSignal)
       assertWritable(admissionSignal)
       const prepCatchUp = permission.checkSafe()
       if (prepCatchUp) {
@@ -103,8 +100,7 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
         prepareWindowsAntigravityPromptWrite({
           platform: writeHostPlatform,
           pty: this.ptysById.get(ptyId),
-          // A submit-only replay stages no file: the paste it would carry already sits in the composer.
-          pastePayload: options.bodyAlreadyPasted === true ? '' : pastePayload,
+          pastePayload,
           prompt: options.promptForSchedule,
           inputKind: options.inputKind,
           signal: admissionSignal
@@ -126,29 +122,31 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
         : this.createAgentPromptRenderGate(ptyId, activeWrite.pasteIngestMs, activeWrite.prompt)
       // Claude can lose the start of a large bracketed paste split across writes; send the whole frame together.
       renderGate?.arm()
-      const initialWrite = options.bodyAlreadyPasted
-        ? ''
-        : joinsSubmit
-          ? activeWrite.pastePayload + AGENT_PROMPT_SUBMIT
-          : activeWrite.pastePayload
-      assertTerminalInputAdmitted(this, ptyId, options.inputSource)
-      if (initialWrite !== '') {
-        await this.writeAgentPromptInput(ptyId, initialWrite, options, 'terminal_not_writable')
-        pastedAt = Date.now()
-        this.windowsAntigravityPromptFiles.track(ptyId, stagedFilePath)
-        options.onBodyWritten?.()
-      } else {
-        // The body write is this send's own "pasted" moment for foreign-input and hold checks.
-        pastedAt = Date.now()
+      const initialWrite = submitWithPaste
+        ? activeWrite.pastePayload + AGENT_PROMPT_SUBMIT
+        : activeWrite.pastePayload
+      await this.assertNoBlockingDialogBeforePromptWrite(handle, ptyId, permissionBaseline, options)
+      // Admission and recipients are rechecked after every async preparation, immediately before the paste.
+      await beforeWrite(admissionSignal)
+      // The caller's hook may await: a permission arriving inside it is re-judged before any byte lands.
+      const hookCatchUp = permission.checkSafe()
+      if (hookCatchUp) {
+        await hookCatchUp
+        assertWritable(admissionSignal)
+        permission.assertSafe()
       }
-      if (joinsSubmit) {
+      assertTerminalInputAdmitted(this, ptyId, options.inputSource)
+      await this.writeAgentPromptInput(ptyId, initialWrite, options, 'terminal_not_writable')
+      pastedAt = Date.now()
+      this.windowsAntigravityPromptFiles.track(ptyId, stagedFilePath)
+      if (submitWithPaste) {
         enteredAt = pastedAt
         options.onSubmitWritten?.()
       }
       let checkSubmitHoldNow:
         | ((current: AgentPromptActivity) => RuntimeTerminalPromptSubmitHold | null)
         | null = null
-      if (!joinsSubmit) {
+      if (!submitWithPaste) {
         // Once paste is accepted, only host cancellation can suppress its first Enter.
         renderWait = await this.waitAgentPromptSubmitDelay(
           ptyId,
@@ -158,15 +156,11 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
           renderGate,
           deliverySignal
         )
-        const lastWrite = (): Promise<void> =>
-          beforeWrite(deliverySignal).catch((error: unknown) => {
-            throw options.suffixFailureError ? new Error(options.suffixFailureError) : error
-          })
         const submitGuard = await this.guardAgentPromptSubmit(
           handle,
           ptyId,
           { ...options, promptForSchedule: activeWrite.prompt },
-          { permissionBaseline, pastedAt, signal: deliverySignal, beforeWrite: lastWrite }
+          { permissionBaseline, pastedAt, signal: deliverySignal }
         )
         withheldFor = submitGuard.held
         checkSubmitHoldNow = submitGuard.checkNow
@@ -174,13 +168,17 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
       assertWritable(deliverySignal)
       baseline = preSubmitBaseline ?? this.getAgentPromptActivity(handle, ptyId, waitTextCache)
       // A withheld Enter leaves the pasted brief for the caller to report, not a failed send.
-      if (!joinsSubmit && !withheldFor) {
+      if (!submitWithPaste && !withheldFor) {
         const submitCatchUp = permission.catchUpIfLagging(baseline, deliverySignal, waitTextCache)
         if (submitCatchUp) {
           await submitCatchUp
           assertWritable(deliverySignal)
           baseline = this.getAgentPromptActivity(handle, ptyId, waitTextCache)
         }
+        // Admission and recipients are rechecked after the last async gate, immediately before Enter.
+        await beforeWrite(deliverySignal).catch((error: unknown) => {
+          throw options.suffixFailureError ? new Error(options.suffixFailureError) : error
+        })
         withheldFor = checkSubmitHoldNow?.(baseline) ?? null
         if (!withheldFor) {
           permission.assertSubmitSafe(baseline)
@@ -195,6 +193,10 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
         }
       }
     } catch (error) {
+      if (pastedAt !== 0) {
+        // Body bytes already reached the PTY: the failure leaves delivery uncertain, not cleanly refused.
+        options.onDeliveryUncertain?.()
+      }
       if (stagedFilePath && (pastedAt === 0 || lifecycleSignal.aborted)) {
         void this.windowsAntigravityPromptFiles.discardFile(stagedFilePath)
       }
@@ -205,7 +207,7 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
     }
     const submits = withheldFor
       ? 0
-      : joinsSubmit
+      : submitWithPaste
         ? 1
         : 1 +
           (await this.resubmitHeldAgentPromptForSend(

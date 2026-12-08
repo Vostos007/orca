@@ -3,9 +3,9 @@ import type { OrcaRuntimeService } from '../orca-runtime'
 import {
   fencedDispatchRecipientKey,
   getFencedDispatchMailReplay,
-  isFencedDispatchMailBodyPasted,
+  isFencedDispatchMailAmbiguous,
   isFencedDispatchMailOffered,
-  markFencedDispatchMailBodyPasted,
+  markFencedDispatchMailAmbiguous,
   markFencedDispatchMailHandedToTerminal
 } from './db/messages/fenced-dispatch-mail'
 import type { OrchestrationDb } from './db/orchestration-db'
@@ -66,8 +66,7 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
     ) {
       throw new Error('HW-run protected message terminal is not bound.')
     }
-    // An Enter withheld by a dialog leaves the pasted brief in the composer; replay submits it, never re-pastes.
-    const bodyPasted = isFencedDispatchMailBodyPasted(db, messageId)
+    // An Enter withheld by a dialog leaves the pasted brief in the composer; replay must fail closed.
     const sent = await runtime.sendTerminalAgentPrompt(
       handle,
       `\nProtected message from Alfredo (act on it; answer it in your report):\n${body}\n`,
@@ -82,20 +81,22 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
         // A daemon refusal (or a closed PTY master) must fail the send before offered_at is marked.
         acknowledgeWrite: true,
         withholdSubmitOnDialog: true,
-        ...(bodyPasted ? { bodyAlreadyPasted: true } : {}),
-        onBodyWritten: () => markFencedDispatchMailBodyPasted(db, messageId),
+        // Bytes may already have landed when the send fails: mark the attempt ambiguous before the throw.
+        onDeliveryUncertain: () => markFencedDispatchMailAmbiguous(db, messageId),
         beforeWrite: async () => {
+          // Admission first: the recipient cannot change under the await this check performs.
+          await checkAdmission()
           const current = currentRecipient(db, receipt)
           if (!current || fencedDispatchRecipientKey(current) !== boundKey) {
             throw new Error('HW-run protected message target changed.')
           }
-          // A project paused or revoked while this send waited in the PTY queue stops the write.
-          await checkAdmission()
         }
       }
     )
     const submit = sent.prompt?.submit
     if (!sent.accepted || !submit || !('enteredAt' in submit)) {
+      // The paste may still sit in the composer; the attempt is ambiguous, never a clean retry.
+      markFencedDispatchMailAmbiguous(db, messageId)
       throw new Error('HW-run protected message was not delivered.')
     }
     markFencedDispatchMailHandedToTerminal(db, messageId)
@@ -123,7 +124,8 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
     return attempt
   }
 
-  /** An offered mail replays its commit; an unoffered one retries delivery instead of a stale queued. */
+  /** An offered mail replays its commit; an ambiguous one fails closed; an unoffered, unambiguous
+   *  one retries delivery instead of a stale queued receipt. */
   async function ensureOffered(
     db: OrchestrationDb,
     receipt: HwRunReceipt,
@@ -132,9 +134,14 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
     boundKey: string,
     checkAdmission: () => Promise<void>
   ): Promise<void> {
-    if (!isFencedDispatchMailOffered(db, messageId)) {
-      await deliverOnce(db, receipt, messageId, body, boundKey, checkAdmission)
+    if (isFencedDispatchMailOffered(db, messageId)) {
+      return
     }
+    if (isFencedDispatchMailAmbiguous(db, messageId)) {
+      // Bytes may already sit in the composer; replaying would double-paste or Enter foreign text.
+      throw new Error('HW-run protected message delivery is uncertain; refusing replay.')
+    }
+    await deliverOnce(db, receipt, messageId, body, boundKey, checkAdmission)
   }
 
   return {

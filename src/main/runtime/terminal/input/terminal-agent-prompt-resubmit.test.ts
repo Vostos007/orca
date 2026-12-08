@@ -4,6 +4,7 @@ import {
   AGENT_PROMPT_SUBMIT,
   buildAgentPromptPasteBytes
 } from '../../../../shared/agent-launch/startup/agent-prompt-injection'
+import { writeRefused } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 import { OrcaRuntimeService } from '../../orca-runtime'
 import type { AgentPromptActivity } from './agent-prompt-submission-verification'
 import type { RuntimeAgentPromptWriteOptions } from './agent-prompt-write-options'
@@ -52,6 +53,14 @@ class ResubmitTestRuntime extends OrcaRuntimeService {
     if (pty) {
       pty.launchAgent = agent
       pty.foregroundAgent = agent
+    }
+  }
+
+  setPtyIncarnation(incarnationId: string): void {
+    const pty = this.ptysById.get(PTY_ID)
+    if (pty) {
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the record field is readonly only to outside writers.
+      ;(pty as { incarnationId: string | null }).incarnationId = incarnationId
     }
   }
 
@@ -136,6 +145,62 @@ describe('resubmitHeldAgentPrompt single-miss resilience and renderGate ordering
 
     expect(resubmits).toBe(2)
     expect(writes).toEqual([AGENT_PROMPT_SUBMIT, AGENT_PROMPT_SUBMIT])
+    expect(runtime.draftReads).toHaveLength(0)
+  })
+
+  it('sends a fenced retry Enter through the acknowledged write and stops when the daemon refuses', async () => {
+    vi.useFakeTimers()
+    const runtime = new ResubmitTestRuntime(null)
+    const plainWrites: string[] = []
+    const acknowledged: { data: string; expectedIncarnationId?: string }[] = []
+    runtime.setPtyController({
+      write: (_ptyId, data) => {
+        plainWrites.push(data)
+        return true
+      },
+      writeAcknowledged: (_ptyId, data, _inputKind, options) => {
+        acknowledged.push({ data, expectedIncarnationId: options?.expectedIncarnationId })
+        return writeRefused('provider_refused_write')
+      },
+      kill: vi.fn(),
+      getForegroundProcess: async () => null
+    })
+    runtime.setupAgentPty('codex')
+    runtime.setPtyIncarnation('inc-r')
+
+    // The composer still holds the prompt, so one gated retry attempts Enter.
+    runtime.draftReads = [PROMPT, PROMPT]
+
+    const baseline: AgentPromptActivity = {
+      generation: 1,
+      permissionSequence: 0,
+      workingSequence: 0,
+      explicitWorkingStartedAt: null,
+      outputSequence: 0,
+      status: 'idle'
+    }
+    const resubmitPromise = runtime.runResubmit(
+      1,
+      {
+        inputKind: 'orchestration',
+        acknowledgeWrite: true,
+        expectedBinding: { ptyId: PTY_ID, processIncarnation: 'inc-r' }
+      },
+      {
+        baseline,
+        readActivity: () => baseline,
+        prompt: PROMPT,
+        heldBudgetMs: 12_000
+      }
+    )
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    const resubmits = await resubmitPromise
+
+    // The daemon refused the fenced retry: it stops immediately instead of a blind plain write.
+    expect(resubmits).toBe(0)
+    expect(acknowledged).toEqual([{ data: AGENT_PROMPT_SUBMIT, expectedIncarnationId: 'inc-r' }])
+    expect(plainWrites).toEqual([])
     expect(runtime.draftReads).toHaveLength(0)
   })
 

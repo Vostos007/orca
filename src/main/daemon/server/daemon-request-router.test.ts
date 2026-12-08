@@ -65,7 +65,7 @@ describe('exit causes the daemon reports', () => {
     const router = new DaemonRequestRouter(options as never)
     const fenced = {
       id: 'r1',
-      type: 'write' as const,
+      type: 'write_fenced' as const,
       payload: { sessionId: 's1', data: 'protected text', expectedIncarnationId: 'inc-1' }
     }
     await expect(router.route('client', fenced)).rejects.toThrow('terminal_handle_stale')
@@ -73,17 +73,27 @@ describe('exit causes the daemon reports', () => {
     expect(written).toEqual([])
     expect(recordedInput).toEqual([])
 
-    // A matching fence, and the legacy fence-less write, still deliver.
+    // A matching fence still delivers; a fenced request missing its fence fails closed.
     await router.route('client', {
       id: 'r2',
-      type: 'write' as const,
+      type: 'write_fenced' as const,
       payload: { sessionId: 's1', data: 'a', expectedIncarnationId: 'inc-2' }
     })
-    await router.route('client', {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: a malformed wire request, missing its fence.
+    const malformed = {
       id: 'r3',
-      type: 'write' as const,
+      type: 'write_fenced' as const,
       payload: { sessionId: 's1', data: 'b' }
+    } as Parameters<typeof router.route>[1]
+    await expect(router.route('client', malformed)).rejects.toThrow(
+      'write_fenced requires expectedIncarnationId'
+    )
+    // The legacy fence-less write still delivers.
+    await router.route('client', {
+      id: 'r4',
+      type: 'write' as const,
+      payload: { sessionId: 's1', data: 'c' }
     })
-    expect(written).toEqual(['a', 'b'])
+    expect(written).toEqual(['a', 'c'])
   })
 })

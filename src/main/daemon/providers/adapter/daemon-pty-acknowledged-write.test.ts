@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { DaemonPtyAdapter } from './daemon-pty-adapter'
-import { DaemonConnectionLostError } from '../../protocol/daemon-errors'
+import { DaemonConnectionLostError, DaemonProtocolError } from '../../protocol/daemon-errors'
 import { WRITE_ACCEPTED } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 
 type WriteRequestPayload = { sessionId: string; data: string; expectedIncarnationId?: string }
@@ -31,10 +31,11 @@ it('asks the daemon to acknowledge an incarnation-fenced write before it counts 
     expectedIncarnationId: 'inc-1'
   })
   expect(settlement).toBe(WRITE_ACCEPTED)
-  // The fence rides the write request itself; the daemon refuses a replaced session server-side.
+  // The fence rides a dedicated method the daemon refuses to serve unfenced; a replaced session
+  // is rejected server-side before any byte lands.
   expect(requests).toEqual([
     {
-      type: 'write',
+      type: 'write_fenced',
       payload: { sessionId: 's1', data: 'protected text', expectedIncarnationId: 'inc-1' }
     }
   ])
@@ -42,6 +43,35 @@ it('asks the daemon to acknowledge an incarnation-fenced write before it counts 
   // A fence-less write stays backwards compatible: no expectedIncarnationId is sent.
   await adapter.writeAcknowledged('s1', 'x')
   expect(requests[1]).toEqual({ type: 'write', payload: { sessionId: 's1', data: 'x' } })
+})
+
+it('an older daemon rejecting write_fenced reads as a proven refusal with zero bytes written', async () => {
+  // A surviving older v73 daemon knows no write_fenced; it rejects the unknown method instead of
+  // silently ignoring an unknown payload field on plain write.
+  const requests: { type: string; payload: WriteRequestPayload }[] = []
+  const adapter = new DaemonPtyAdapter({ socketPath: '/nonexistent', tokenPath: '/nonexistent' })
+  Object.assign(adapter, {
+    prepareWrite: () => false,
+    inputClosedIncarnations: { isClosed: () => false },
+    client: {
+      request: async (type: string, payload: WriteRequestPayload) => {
+        requests.push({ type, payload })
+        // The daemon answers the unknown method with an error reply, exactly as its router does.
+        throw new DaemonProtocolError('Unknown request type: write_fenced')
+      }
+    }
+  })
+  const settlement = await adapter.writeAcknowledged('s1', 'protected text', {
+    expectedIncarnationId: 'inc-1'
+  })
+  expect(settlement).toEqual({ outcome: 'refused', reason: 'provider_refused_write' })
+  // No fallback to the fence-less write happened: zero bytes reached the PTY.
+  expect(requests).toEqual([
+    {
+      type: 'write_fenced',
+      payload: { sessionId: 's1', data: 'protected text', expectedIncarnationId: 'inc-1' }
+    }
+  ])
 })
 
 it('reports a daemon refusal as a proven refused settlement, and a lost transport as unverifiable', async () => {

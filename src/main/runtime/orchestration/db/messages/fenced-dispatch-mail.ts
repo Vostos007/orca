@@ -20,21 +20,23 @@ export function markFencedDispatchMailHandedToTerminal(
     .run(messageId)
 }
 
-/** The body chunks reached the terminal but Enter is still owed (e.g. withheld for a dialog). */
-export function markFencedDispatchMailBodyPasted(db: OrchestrationDb, messageId: string): void {
+/** The body chunks reached the terminal but the delivery cannot be proven complete (withheld
+ *  Enter, failed or unverifiable write after bytes landed); replay must fail closed. */
+export function markFencedDispatchMailAmbiguous(db: OrchestrationDb, messageId: string): void {
   ensureFencedDispatchMail(db)
   db.db
     .prepare(
-      "UPDATE fenced_dispatch_mail SET pasted_at = datetime('now') WHERE message_id = ? AND pasted_at IS NULL"
+      "UPDATE fenced_dispatch_mail SET ambiguous_at = datetime('now') WHERE message_id = ? AND ambiguous_at IS NULL"
     )
     .run(messageId)
 }
 
-export function isFencedDispatchMailBodyPasted(db: OrchestrationDb, messageId: string): boolean {
+export function isFencedDispatchMailAmbiguous(db: OrchestrationDb, messageId: string): boolean {
   ensureFencedDispatchMail(db)
   return (
-    db.db.prepare('SELECT pasted_at FROM fenced_dispatch_mail WHERE message_id = ?').get(messageId)
-      ?.pasted_at != null
+    db.db
+      .prepare('SELECT ambiguous_at FROM fenced_dispatch_mail WHERE message_id = ?')
+      .get(messageId)?.ambiguous_at != null
   )
 }
 
@@ -68,7 +70,7 @@ function ensureFencedDispatchMail(db: OrchestrationDb): void {
       actor_label TEXT NOT NULL,
       body TEXT NOT NULL,
       offered_at TEXT,
-      pasted_at TEXT,
+      ambiguous_at TEXT,
       acknowledged_at TEXT
     )
   `)
@@ -81,10 +83,12 @@ function ensureFencedDispatchMail(db: OrchestrationDb): void {
   }
   if (
     !db.db
-      .prepare("SELECT 1 FROM pragma_table_info('fenced_dispatch_mail') WHERE name = 'pasted_at'")
+      .prepare(
+        "SELECT 1 FROM pragma_table_info('fenced_dispatch_mail') WHERE name = 'ambiguous_at'"
+      )
       .get()
   ) {
-    db.db.exec('ALTER TABLE fenced_dispatch_mail ADD COLUMN pasted_at TEXT')
+    db.db.exec('ALTER TABLE fenced_dispatch_mail ADD COLUMN ambiguous_at TEXT')
   }
 }
 

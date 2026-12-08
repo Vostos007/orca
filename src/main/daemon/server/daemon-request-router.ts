@@ -109,6 +109,12 @@ export class DaemonRequestRouter {
         setPtyOwnerHostColors(request.payload.colors)
         return {}
       case 'write':
+        return this.write(client, request.payload.sessionId, request.payload.data)
+      case 'write_fenced':
+        // A fenced request without its fence must fail closed, not degrade to an unfenced write.
+        if (request.payload.expectedIncarnationId === undefined) {
+          throw new Error('write_fenced requires expectedIncarnationId')
+        }
         return this.write(
           client,
           request.payload.sessionId,

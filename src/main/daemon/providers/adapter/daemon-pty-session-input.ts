@@ -71,13 +71,14 @@ export abstract class DaemonPtySessionInput extends DaemonPtySessionSpawn {
       throw error
     }
     try {
-      await this.client.request('write', {
-        sessionId: id,
-        data,
-        ...(options?.expectedIncarnationId !== undefined
-          ? { expectedIncarnationId: options.expectedIncarnationId }
-          : {})
-      })
+      // Why a dedicated method: a surviving older v73 daemon silently ignores an unknown `write`
+      // payload field but rejects an unknown request type, so a fenced write fails closed there.
+      await this.client.request(
+        options?.expectedIncarnationId !== undefined ? 'write_fenced' : 'write',
+        options?.expectedIncarnationId !== undefined
+          ? { sessionId: id, data, expectedIncarnationId: options.expectedIncarnationId }
+          : { sessionId: id, data }
+      )
       return WRITE_ACCEPTED
     } catch (error) {
       // A transport loss or timeout cannot prove the daemon took nothing; a refusal reply can.

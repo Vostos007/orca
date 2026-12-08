@@ -125,6 +125,8 @@ export class HwWorkCoordinatedUpdate {
         ) {
           throw new Error(`Finish the prepared HW-work update to ${pending.version} first`)
         }
+        // Why sync first: the journal entry must be durable before the cutover it guards begins.
+        await this.fsyncJournalDirectory()
         await this.activateAndVerify(pending)
         return
       }
@@ -243,7 +245,13 @@ export class HwWorkCoordinatedUpdate {
       }
       // Why link: it publishes atomically yet fails with EEXIST, so a late attempt cannot clobber recovery state.
       await link(temporary, this.journalPath)
-      await this.fsyncJournalDirectory()
+      try {
+        await this.fsyncJournalDirectory()
+      } catch (error) {
+        // Why unlink: an unsynced journal left behind would drive recovery on unproven state.
+        await unlink(this.journalPath).catch(() => undefined)
+        throw error
+      }
     } finally {
       await unlink(temporary).catch(() => undefined)
     }

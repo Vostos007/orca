@@ -110,7 +110,7 @@ it('threads the expected binding incarnation into the daemon-side write fence', 
   }
 })
 
-it('submits the already-pasted draft on replay instead of pasting a second copy', async () => {
+it('withholds the Enter when a dialog opens after the paste, leaving exactly one paste landed', async () => {
   let dialog = true
   const ctx = await createMailRuntime({
     writeAcknowledged: () => WRITE_ACCEPTED,
@@ -131,13 +131,30 @@ it('submits the already-pasted draft on replay instead of pasting a second copy'
     // Exactly one paste landed; the dialog swallowed the Enter.
     expect(ctx.acknowledged.filter((w) => w.data.includes(prompt))).toHaveLength(1)
     expect(ctx.acknowledged.some((w) => w.data === '\r')).toBe(false)
+    expect(ctx.writes).toEqual([])
+  } finally {
+    await ctx.runtime.onPtyExit('pty-1', 0)
+  }
+})
 
-    // The dialog closes; the editor still holds the pasted text.
-    dialog = false
+it('refuses with zero bytes when a dialog is already open before the paste, then delivers once it clears', async () => {
+  const ctx = await createMailRuntime({ writeAcknowledged: () => WRITE_ACCEPTED })
+  const prompt = 'Protected message from Alfredo: act on it.'
+  const options: PromptOptions = {
+    ...MAIL_OPTIONS,
+    expectedBinding: { ptyId: 'pty-1', processIncarnation: 'inc-1' }
+  }
+  try {
+    // The dialog predates the send: the paste must never land, let alone an Enter.
+    await ctx.feed(DIALOG)
+    await expect(ctx.send(prompt, options)).rejects.toThrow('agent_prompt_blocked')
+    expect(ctx.acknowledged).toHaveLength(0)
+    expect(ctx.writes).toEqual([])
+
+    // The dialog clears; the clean retry pastes exactly once and submits.
     await ctx.feed(`\x1b[2J\x1b[H${AGY_IDLE_COMPOSER}`)
-    const submitted = await ctx.send(prompt, { ...options, bodyAlreadyPasted: true })
+    const submitted = await ctx.send(prompt, options)
     expect(submitted.prompt?.submit).toMatchObject({ enteredAt: expect.any(Number) })
-    // The replay wrote only Enter: the protected text was never inserted twice.
     expect(ctx.acknowledged.filter((w) => w.data.includes(prompt))).toHaveLength(1)
     expect(ctx.acknowledged.filter((w) => w.data === '\r')).toHaveLength(1)
     expect(ctx.writes).toEqual([])

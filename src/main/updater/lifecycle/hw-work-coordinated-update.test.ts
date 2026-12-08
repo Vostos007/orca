@@ -183,3 +183,48 @@ test('a second recordAttempt cannot clobber the first journal and fails with EEX
   expect(JSON.parse(await readFile(journal, 'utf8'))).toEqual(attempt)
   expect(await readdir(root)).toEqual(['update.json'])
 })
+
+test('a journal whose directory sync fails is unlinked so no unsynced journal survives', async () => {
+  const update = new HwWorkCoordinatedUpdate(journal, async () => ({}))
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the private directory sync under test.
+  const internals = update as unknown as { fsyncJournalDirectory: () => Promise<void> }
+  internals.fsyncJournalDirectory = async () => {
+    throw new Error('directory sync refused')
+  }
+  const attempt = {
+    id: randomUUID(),
+    version: target,
+    desktopFrom: from,
+    serverFrom: from,
+    sha256
+  }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the private journal writer under test.
+  const writer = update as unknown as { recordAttempt: (entry: typeof attempt) => Promise<void> }
+  await expect(writer.recordAttempt(attempt)).rejects.toThrow('directory sync refused')
+  // The published-but-unsynced journal was best-effort removed; no temporary file remains.
+  await expect(readFile(journal)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readdir(root)).toEqual([])
+})
+
+test('a prepared update is activated only after its journal directory is synced', async () => {
+  const server = adapter()
+  server.setOfflineBeforeSwitch(true)
+  await expect(server.create().allowDesktopInstall(from, target)).rejects.toThrow(
+    'before activation'
+  )
+  server.setOfflineBeforeSwitch(false)
+  const update = server.create()
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the private directory sync under test.
+  const internals = update as unknown as { fsyncJournalDirectory: () => Promise<void> }
+  internals.fsyncJournalDirectory = async () => {
+    throw new Error('directory sync refused')
+  }
+  // An unsynced journal must not drive a cutover: the activation is refused before it begins.
+  await expect(update.alignRunningDesktop(target)).rejects.toThrow('directory sync refused')
+  expect(server.cutovers()).toBe(0)
+  // The prepared journal stays, so a later run whose sync succeeds can still finish it.
+  await expect(JSON.parse(await readFile(journal, 'utf8'))).toMatchObject({
+    version: target,
+    sha256
+  })
+})

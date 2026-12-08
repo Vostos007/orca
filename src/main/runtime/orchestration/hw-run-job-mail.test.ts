@@ -101,9 +101,15 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
     // Failures the real runtime would detect: a stale expected binding or a refused beforeWrite fence.
     let simulateStaleBinding = false
     let refuseBeforeWrite = false
+    // An already-open dialog makes the runtime refuse with zero bytes before any write.
+    let dialogBeforeBody = false
+    // A transport lost mid-write: the runtime marks the delivery uncertain, then fails.
+    let loseWriteSettlement = false
     let pastedBodies = 0
     let admitted = true
     let pauseAdmissionWhileQueued = false
+    let revokeDuringAdmission = false
+    let admissionChecks = 0
     vi.spyOn(runtime, 'sendTerminalAgentPrompt').mockImplementation(
       async (handle, prompt, options) => {
         prompts.push({ handle, prompt, options })
@@ -126,15 +132,20 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
         if (pauseAdmissionWhileQueued) {
           admitted = false
         }
+        // The runtime contract under test: an already-open dialog stops the send with zero bytes.
+        if (dialogBeforeBody) {
+          throw new Error('agent_prompt_blocked')
+        }
         await options.beforeWrite?.(authority.ptyId)
+        if (loseWriteSettlement) {
+          // The uncertainty hook fires before the failure surfaces, so the DB is marked first.
+          options.onDeliveryUncertain?.()
+          throw new Error('terminal_not_writable')
+        }
         if (sendError) {
           throw sendError
         }
-        // The runtime contract under test: a submit-only replay writes Enter, never a second paste.
-        if (options.bodyAlreadyPasted !== true) {
-          pastedBodies += 1
-          options.onBodyWritten?.()
-        }
+        pastedBodies += 1
         return reply(handle, options.requestId ?? 'req')
       }
     )
@@ -163,11 +174,27 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
         if (!admitted) {
           throw new Error('HW-run admission refused: project paused')
         }
+        admissionChecks += 1
+        if (revokeDuringAdmission && admissionChecks >= 2) {
+          // The dispatch is revoked while beforeWrite's admission check awaits: the write must not follow.
+          authorityVisible = false
+        }
       })
     const mailMessageId = () =>
       db.db.prepare('SELECT message_id FROM fenced_dispatch_mail LIMIT 1').get()?.message_id as
         | string
         | undefined
+    const mailColumn = (column: 'offered_at' | 'ambiguous_at') => {
+      const id = mailMessageId()
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: reads one named column of the mail row.
+      return id
+        ? (
+            db.db
+              .prepare(`SELECT ${column} FROM fenced_dispatch_mail WHERE message_id = ?`)
+              .get(id) as Record<string, unknown> | undefined
+          )?.[column]
+        : null
+    }
     return {
       db,
       prompts,
@@ -178,9 +205,13 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
       accepted: () => (reply = acceptedSend),
       refuseSend: () => (sendError = new Error('terminal_not_writable')),
       recoverSend: () => (sendError = null),
+      showDialog: () => (dialogBeforeBody = true),
+      clearDialog: () => (dialogBeforeBody = false),
+      loseWriteSettlement: () => (loseWriteSettlement = true),
       goStaleMidSend: () => (simulateStaleBinding = true),
       fenceTargetChanges: () => (refuseBeforeWrite = true),
       pauseAdmissionWhileQueued: () => (pauseAdmissionWhileQueued = true),
+      revokeDuringAdmission: () => (revokeDuringAdmission = true),
       pastedBodies: () => pastedBodies,
       bumpGeneration: () => {
         db.db
@@ -189,14 +220,8 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
           )
           .run(receipt.dispatchId)
       },
-      offered: () => {
-        const id = mailMessageId()
-        return id
-          ? db.db
-              .prepare('SELECT offered_at FROM fenced_dispatch_mail WHERE message_id = ?')
-              .get(id)?.offered_at
-          : null
-      },
+      offered: () => mailColumn('offered_at'),
+      ambiguous: () => mailColumn('ambiguous_at'),
       mailMessageId,
       mailCount: () =>
         db.db.prepare('SELECT count(*) AS count FROM fenced_dispatch_mail').get()?.count
@@ -220,17 +245,21 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
       expect(ctx.prompts[0].options.acknowledgeWrite).toBe(true)
       expect(typeof ctx.prompts[0].options.beforeWrite).toBe('function')
       expect(ctx.offered()).toEqual(expect.any(String))
+      expect(ctx.ambiguous()).toBeNull()
     } finally {
       ctx.db.close()
     }
   })
 
-  it('reports a failed delivery and retries it idempotently on the same request key', async () => {
+  it('reports a proven refusal without bytes and retries it idempotently on the same request key', async () => {
     const ctx = setup()
     try {
       ctx.refuseSend()
       await expect(ctx.send()).rejects.toThrow('terminal_not_writable')
+      // A proven zero-byte refusal is cleanly retryable: neither mark is set.
       expect(ctx.offered()).toBeNull()
+      expect(ctx.ambiguous()).toBeNull()
+      expect(ctx.pastedBodies()).toBe(0)
       expect(ctx.mailCount()).toBe(1)
       const firstMessageId = ctx.mailMessageId()
 
@@ -239,25 +268,73 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
       expect(retried).toEqual({ state: 'queued', message_id: firstMessageId })
       expect(ctx.mailCount()).toBe(1)
       expect(ctx.offered()).toEqual(expect.any(String))
+      expect(ctx.ambiguous()).toBeNull()
+      expect(ctx.pastedBodies()).toBe(1)
       expect(ctx.prompts).toHaveLength(2)
     } finally {
       ctx.db.close()
     }
   })
 
-  it('does not mark offered when the terminal withholds the submit for a dialog', async () => {
+  it('aborts with zero bytes and no ambiguous mark when a dialog already blocks the worker screen', async () => {
+    const ctx = setup()
+    try {
+      ctx.showDialog()
+      await expect(ctx.send()).rejects.toThrow('agent_prompt_blocked')
+      // Proven zero bytes: the retry stays clean, no ambiguous dead-end.
+      expect(ctx.pastedBodies()).toBe(0)
+      expect(ctx.offered()).toBeNull()
+      expect(ctx.ambiguous()).toBeNull()
+      expect(ctx.mailCount()).toBe(1)
+
+      ctx.clearDialog()
+      const retried = await ctx.send()
+      expect(retried.state).toBe('queued')
+      // The clean retry pastes exactly once and offers.
+      expect(ctx.pastedBodies()).toBe(1)
+      expect(ctx.prompts).toHaveLength(2)
+      expect(ctx.offered()).toEqual(expect.any(String))
+      expect(ctx.ambiguous()).toBeNull()
+    } finally {
+      ctx.db.close()
+    }
+  })
+
+  it('marks a withheld Enter delivery ambiguous and refuses replay instead of blind-submitting', async () => {
     const ctx = setup()
     try {
       ctx.withheld()
       await expect(ctx.send()).rejects.toThrow('was not delivered')
+      // The body was pasted but the dialog swallowed Enter: the attempt is ambiguous.
+      expect(ctx.pastedBodies()).toBe(1)
+      expect(ctx.offered()).toBeNull()
+      expect(ctx.ambiguous()).toEqual(expect.any(String))
+      expect(ctx.mailCount()).toBe(1)
+
+      // The exact replay fails closed: zero extra pastes, zero blind Enter.
+      await expect(ctx.send()).rejects.toThrow('uncertain; refusing replay')
+      expect(ctx.pastedBodies()).toBe(1)
+      expect(ctx.prompts).toHaveLength(1)
+      expect(ctx.offered()).toBeNull()
+    } finally {
+      ctx.db.close()
+    }
+  })
+
+  it('marks the delivery ambiguous when the write settlement is unverifiable, then refuses replay', async () => {
+    const ctx = setup()
+    try {
+      ctx.loseWriteSettlement()
+      await expect(ctx.send()).rejects.toThrow('terminal_not_writable')
+      // The hook fired before the throw, so the DB already shows the ambiguous state.
+      expect(ctx.ambiguous()).toEqual(expect.any(String))
       expect(ctx.offered()).toBeNull()
       expect(ctx.mailCount()).toBe(1)
 
-      ctx.accepted()
-      const retried = await ctx.send()
-      expect(retried.state).toBe('queued')
-      expect(ctx.offered()).toEqual(expect.any(String))
-      expect(ctx.prompts).toHaveLength(2)
+      // An unverifiable write may have partially landed: replaying would double-paste.
+      await expect(ctx.send()).rejects.toThrow('uncertain; refusing replay')
+      expect(ctx.pastedBodies()).toBe(0)
+      expect(ctx.prompts).toHaveLength(1)
     } finally {
       ctx.db.close()
     }
@@ -271,27 +348,22 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
       // The write was refused before any body byte reached the worker's terminal.
       expect(ctx.pastedBodies()).toBe(0)
       expect(ctx.offered()).toBeNull()
+      expect(ctx.ambiguous()).toBeNull()
       expect(ctx.mailCount()).toBe(1)
     } finally {
       ctx.db.close()
     }
   })
 
-  it('replays a withheld message by submitting the pasted draft, never pasting a second copy', async () => {
+  it('writes zero bytes when the dispatch is revoked while admission is rechecked', async () => {
     const ctx = setup()
     try {
-      ctx.withheld()
-      await expect(ctx.send()).rejects.toThrow('was not delivered')
-      expect(ctx.pastedBodies()).toBe(1)
+      ctx.revokeDuringAdmission()
+      await expect(ctx.send()).rejects.toThrow('target changed')
+      // The recipient check ran after the admission await: nothing reached the PTY.
+      expect(ctx.pastedBodies()).toBe(0)
       expect(ctx.offered()).toBeNull()
-
-      ctx.accepted()
-      const retried = await ctx.send()
-      expect(retried.state).toBe('queued')
-      // The exact replay reuses the draft the dialog held, so the body is pasted exactly once.
-      expect(ctx.pastedBodies()).toBe(1)
-      expect(ctx.prompts[1].options.bodyAlreadyPasted).toBe(true)
-      expect(ctx.offered()).toEqual(expect.any(String))
+      expect(ctx.ambiguous()).toBeNull()
     } finally {
       ctx.db.close()
     }

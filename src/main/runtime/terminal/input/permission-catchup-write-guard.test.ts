@@ -18,7 +18,6 @@ const READY_COMPOSER = READY_COMPOSER_RAW.endsWith(READY_COMPOSER_TAIL)
   : READY_COMPOSER_RAW
 
 const APPROVAL_PROMPT = '\r\nPermission required\r\nAllow once  Reject\r\n'
-const HEADER_REDRAW = '\x1b[6A\t\t   Gemini 3.8 Flash (High)\x1b[K\r\n'
 const PASTE_ECHO =
   '\x1b[?25l[Pasted text #1 +5 lines]\r\n\x1b[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\x1b[m\r\n\x1b[90m? for shortcuts\x1b[m\x1b[2A\x1b[28C\x1b[?25h'
 const TURN_START_ECHO = '\x1b[2J\x1b[H\x1b]0;Antigravity working\x07\x1b[?25lGenerating...\r\n'
@@ -113,14 +112,14 @@ function interceptNextWaitScreenRead(
   }
 }
 
-/** Fires right after the 5th assertWritable (the final pre-paste check after prepareWindowsAntigravityPromptWrite). */
+/** Fires right after the 2nd assertWritable (the final pre-paste check after prepareWindowsAntigravityPromptWrite). */
 function afterFinalPrePasteAssertWritable(internals: RuntimeInternals, onCall: () => void): void {
   const original = internals.assertAgentPromptExpectedBinding.bind(internals)
   let calls = 0
   internals.assertAgentPromptExpectedBinding = (handle: string, expected: unknown) => {
     original(handle, expected)
     calls += 1
-    if (calls === 5) {
+    if (calls === 2) {
       onCall()
     }
   }
@@ -182,30 +181,26 @@ describe('permission catch-up re-checks writability and submit holds before PTY 
       expectedError: 'terminal_handle_stale'
     }
   ])(
-    'refuses Enter when $label during pre-submit permission catch-up',
+    'refuses Enter when $label during the pre-Enter admission recheck',
     async ({ mutate, expectedError }) => {
       const ctx = await createSeededRuntime()
       try {
         let beforeWriteCalls = 0
-        let caughtUp = false
+        let mutatedAtEnterGate = false
         await expect(
           ctx.runtime.sendTerminalAgentPrompt(ctx.handle, 'hello world', {
             inputKind: 'driving',
             beforeWrite: () => {
               beforeWriteCalls += 1
               if (beforeWriteCalls === 2) {
-                const release = holdHeadlessWriteChain(ctx.internals, 'pty-agy')
-                ctx.feed(HEADER_REDRAW)
-                interceptNextWaitScreenRead(ctx.internals, () => {
-                  caughtUp = true
-                  mutate(ctx)
-                  release()
-                })
+                // The paste already landed; the pre-Enter recheck must refuse the Enter itself.
+                mutatedAtEnterGate = true
+                mutate(ctx)
               }
             }
           })
         ).rejects.toThrow(expectedError)
-        expect(caughtUp).toBe(true)
+        expect(mutatedAtEnterGate).toBe(true)
         expect(ctx.writes).toHaveLength(1)
         expect(ctx.writes.includes('\r')).toBe(false)
       } finally {
@@ -217,46 +212,38 @@ describe('permission catch-up re-checks writability and submit holds before PTY 
   it.each([
     {
       label: 'competing user input arrives',
-      duringCatchUp: async (ctx: Awaited<ReturnType<typeof createSeededRuntime>>) => {
+      duringHoldRead: async (ctx: Awaited<ReturnType<typeof createSeededRuntime>>) => {
         ctx.runtime.terminalRunFacts.recordInput('pty-agy', 'driving', 'x')
       },
       expectedHold: 'terminal-input'
     },
     {
       label: 'a dialog paints on the live grid',
-      duringCatchUp: async (ctx: Awaited<ReturnType<typeof createSeededRuntime>>) => {
+      duringHoldRead: async (ctx: Awaited<ReturnType<typeof createSeededRuntime>>) => {
         ctx.feed(CODEX_DIALOG)
+        await ctx.internals.headlessTerminals.get('pty-agy')!.writeChain
       },
       expectedHold: 'agent-interactive-prompt'
     }
   ])(
-    'withholds Enter ($expectedHold) when $label during pre-submit permission catch-up',
-    async ({ duringCatchUp, expectedHold }) => {
+    'withholds Enter ($expectedHold) when $label during the pre-Enter hold screen read',
+    async ({ duringHoldRead, expectedHold }) => {
       const ctx = await createSeededRuntime({ echoPaste: false })
       try {
-        let beforeWriteCalls = 0
-        let caughtUp = false
+        let readHoldScreen = false
+        // The paste lands first; the async hold read is the gate Enter must not survive.
+        interceptNextWaitScreenRead(ctx.internals, async () => {
+          readHoldScreen = true
+          await duringHoldRead(ctx)
+        })
         const sent = await ctx.runtime.sendTerminalAgentPrompt(ctx.handle, 'Carry out the task.', {
           inputKind: 'orchestration',
           acceptQueued: true,
           observationTimeoutMs: 0,
           requestId: `req-${expectedHold}`,
-          withholdSubmitOnDialog: true,
-          beforeWrite: () => {
-            beforeWriteCalls += 1
-            if (beforeWriteCalls === 2) {
-              const release = holdHeadlessWriteChain(ctx.internals, 'pty-agy')
-              ctx.feed(PASTE_ECHO)
-              interceptNextWaitScreenRead(ctx.internals, async () => {
-                caughtUp = true
-                release()
-                await duringCatchUp(ctx)
-                await ctx.internals.headlessTerminals.get('pty-agy')!.writeChain
-              })
-            }
-          }
+          withholdSubmitOnDialog: true
         })
-        expect(caughtUp).toBe(true)
+        expect(readHoldScreen).toBe(true)
         expect(ctx.writes).toHaveLength(1)
         expect(ctx.writes.includes('\r')).toBe(false)
         expect(sent.prompt?.submit).toMatchObject({ withheldFor: expectedHold })
@@ -266,30 +253,21 @@ describe('permission catch-up re-checks writability and submit holds before PTY 
     }
   )
 
-  it('still sends Enter for a worker brief once pre-submit permission catch-up proves stale tail cleared', async () => {
+  it('still sends Enter for a worker brief once the pre-Enter hold screen read proves no dialog', async () => {
     const ctx = await createSeededRuntime({ echoPaste: false })
     try {
-      let beforeWriteCalls = 0
-      let caughtUp = false
+      let readHoldScreen = false
+      interceptNextWaitScreenRead(ctx.internals, () => {
+        readHoldScreen = true
+      })
       const sent = await ctx.runtime.sendTerminalAgentPrompt(ctx.handle, 'Carry out the task.', {
         inputKind: 'orchestration',
         acceptQueued: true,
         observationTimeoutMs: 0,
         requestId: 'req-clear-enter',
-        withholdSubmitOnDialog: true,
-        beforeWrite: () => {
-          beforeWriteCalls += 1
-          if (beforeWriteCalls === 2) {
-            const release = holdHeadlessWriteChain(ctx.internals, 'pty-agy')
-            ctx.feed(PASTE_ECHO)
-            interceptNextWaitScreenRead(ctx.internals, () => {
-              caughtUp = true
-              release()
-            })
-          }
-        }
+        withholdSubmitOnDialog: true
       })
-      expect(caughtUp).toBe(true)
+      expect(readHoldScreen).toBe(true)
       expect(ctx.writes).toHaveLength(2)
       expect(ctx.writes[1]).toBe('\r')
       expect(sent.prompt?.submit).toMatchObject({ enteredAt: expect.any(Number) })

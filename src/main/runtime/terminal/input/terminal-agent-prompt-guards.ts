@@ -45,29 +45,32 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
     options: RuntimeAgentPromptWriteOptions,
     failure: string
   ): Promise<void> {
-    const controller = this.ptyController
-    if (
-      controller?.writeAcknowledged === undefined ||
-      (options.acknowledgeWrite !== true && options.expectedBinding === undefined)
-    ) {
-      if (!controller?.write(ptyId, data, options.inputKind)) {
+    const settlement = await this.settleAcknowledgedAgentPromptInput(ptyId, data, options)
+    if (settlement !== null) {
+      if (settlement.outcome !== 'accepted') {
         throw new Error(failure)
       }
       return
     }
-    // Only a runtime-known incarnation can fence the daemon write; a synthetic binding has no daemon match.
-    const expectedIncarnationId =
-      options.expectedBinding && this.ptysById.get(ptyId)?.incarnationId != null
-        ? options.expectedBinding.processIncarnation
-        : undefined
-    const settlement = await controller.writeAcknowledged(
-      ptyId,
-      data,
-      options.inputKind,
-      expectedIncarnationId === undefined ? undefined : { expectedIncarnationId }
-    )
-    if (settlement.outcome !== 'accepted') {
+    if (!this.ptyController?.write(ptyId, data, options.inputKind)) {
       throw new Error(failure)
+    }
+  }
+
+  /** A dialog already open would swallow the paste or answer it with Enter; a fenced, withheld
+   *  send refuses with zero bytes instead, leaving a clean retry once the dialog clears. */
+  protected async assertNoBlockingDialogBeforePromptWrite(
+    handle: string,
+    ptyId: string,
+    permissionBaseline: AgentPromptActivity,
+    options: RuntimeAgentPromptWriteOptions
+  ): Promise<void> {
+    if (options.withholdSubmitOnDialog !== true || options.acknowledgeWrite !== true) {
+      return
+    }
+    const hold = await this.readAgentPromptSubmitHold(handle, ptyId, permissionBaseline, [])
+    if (hold) {
+      throw new Error('agent_prompt_blocked')
     }
   }
 
@@ -199,8 +202,8 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
   }
 
   /** Runs the async submit gate before Enter: a worker brief (`withholdSubmitOnDialog`) first reads
-   *  what Enter would reach on the caught-up screen before `beforeWrite`, then returns `checkNow`
-   *  for the caller to run synchronously after the last await, right before Enter. */
+   *  what Enter would reach on the caught-up screen, then returns `checkNow` for the caller to run
+   *  synchronously after the last await, right before Enter. */
   protected async guardAgentPromptSubmit(
     handle: string,
     ptyId: string,
@@ -209,7 +212,6 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
       permissionBaseline: AgentPromptActivity
       pastedAt: number
       signal: AbortSignal
-      beforeWrite: () => Promise<void>
     }
   ): Promise<{
     held: RuntimeTerminalPromptSubmitHold | null
@@ -217,7 +219,6 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
   }> {
     // Why only acceptQueued: its receipt carries the withheld Enter back to a caller that reports it.
     if (!options.withholdSubmitOnDialog || !options.acceptQueued || !options.requestId) {
-      await write.beforeWrite()
       return { held: null, checkNow: null }
     }
     const prompt = options.promptForSchedule
@@ -235,7 +236,6 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
     if (held) {
       return { held, checkNow: null }
     }
-    await write.beforeWrite()
     return {
       held: null,
       checkNow: (current) =>
