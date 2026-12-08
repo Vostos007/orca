@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { open, readFile, rename, unlink } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { link, open, readFile, unlink } from 'node:fs/promises'
+import { dirname, isAbsolute, join } from 'node:path'
 import { runProcess } from '@orca/process-host'
 import { z } from 'zod'
 import { isDefinitiveAbsence } from '../../../shared/errors/definitive-filesystem-absence'
@@ -241,10 +241,33 @@ export class HwWorkCoordinatedUpdate {
       } finally {
         await file.close()
       }
-      await rename(temporary, this.journalPath)
-    } catch (error) {
+      // Why link: it publishes atomically yet fails with EEXIST, so a late attempt cannot clobber recovery state.
+      await link(temporary, this.journalPath)
+      await this.fsyncJournalDirectory()
+    } finally {
       await unlink(temporary).catch(() => undefined)
+    }
+  }
+
+  private async fsyncJournalDirectory(): Promise<void> {
+    // Windows cannot fsync a directory handle; its rename-ordering guarantees cover the same crash.
+    if (process.platform === 'win32') {
+      return
+    }
+    let directory: Awaited<ReturnType<typeof open>>
+    try {
+      directory = await open(dirname(this.journalPath), 'r')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code === 'EINVAL' || code === 'ENOTSUP' || code === 'EOPNOTSUPP') {
+        return
+      }
       throw error
+    }
+    try {
+      await directory.sync()
+    } finally {
+      await directory.close()
     }
   }
 }

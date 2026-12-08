@@ -101,6 +101,9 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
     // Failures the real runtime would detect: a stale expected binding or a refused beforeWrite fence.
     let simulateStaleBinding = false
     let refuseBeforeWrite = false
+    let pastedBodies = 0
+    let admitted = true
+    let pauseAdmissionWhileQueued = false
     vi.spyOn(runtime, 'sendTerminalAgentPrompt').mockImplementation(
       async (handle, prompt, options) => {
         prompts.push({ handle, prompt, options })
@@ -120,9 +123,17 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
         if (refuseBeforeWrite) {
           authorityVisible = false
         }
-        options.beforeWrite?.(authority.ptyId)
+        if (pauseAdmissionWhileQueued) {
+          admitted = false
+        }
+        await options.beforeWrite?.(authority.ptyId)
         if (sendError) {
           throw sendError
+        }
+        // The runtime contract under test: a submit-only replay writes Enter, never a second paste.
+        if (options.bodyAlreadyPasted !== true) {
+          pastedBodies += 1
+          options.onBodyWritten?.()
         }
         return reply(handle, options.requestId ?? 'req')
       }
@@ -147,7 +158,12 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
       requestKey: 'send-one',
       message: 'One message'
     }
-    const send = () => mail.send(db, request, journal, async () => {})
+    const send = () =>
+      mail.send(db, request, journal, async () => {
+        if (!admitted) {
+          throw new Error('HW-run admission refused: project paused')
+        }
+      })
     const mailMessageId = () =>
       db.db.prepare('SELECT message_id FROM fenced_dispatch_mail LIMIT 1').get()?.message_id as
         | string
@@ -164,6 +180,8 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
       recoverSend: () => (sendError = null),
       goStaleMidSend: () => (simulateStaleBinding = true),
       fenceTargetChanges: () => (refuseBeforeWrite = true),
+      pauseAdmissionWhileQueued: () => (pauseAdmissionWhileQueued = true),
+      pastedBodies: () => pastedBodies,
       bumpGeneration: () => {
         db.db
           .prepare(
@@ -198,6 +216,8 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
         processIncarnation: '1'
       })
       expect(ctx.prompts[0].options.withholdSubmitOnDialog).toBe(true)
+      // A daemon refusal must fail the send before offered_at is marked, so writes are acknowledged.
+      expect(ctx.prompts[0].options.acknowledgeWrite).toBe(true)
       expect(typeof ctx.prompts[0].options.beforeWrite).toBe('function')
       expect(ctx.offered()).toEqual(expect.any(String))
     } finally {
@@ -238,6 +258,40 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
       expect(retried.state).toBe('queued')
       expect(ctx.offered()).toEqual(expect.any(String))
       expect(ctx.prompts).toHaveLength(2)
+    } finally {
+      ctx.db.close()
+    }
+  })
+
+  it('aborts the queued write when the project pauses while the send waits in the PTY queue', async () => {
+    const ctx = setup()
+    try {
+      ctx.pauseAdmissionWhileQueued()
+      await expect(ctx.send()).rejects.toThrow('project paused')
+      // The write was refused before any body byte reached the worker's terminal.
+      expect(ctx.pastedBodies()).toBe(0)
+      expect(ctx.offered()).toBeNull()
+      expect(ctx.mailCount()).toBe(1)
+    } finally {
+      ctx.db.close()
+    }
+  })
+
+  it('replays a withheld message by submitting the pasted draft, never pasting a second copy', async () => {
+    const ctx = setup()
+    try {
+      ctx.withheld()
+      await expect(ctx.send()).rejects.toThrow('was not delivered')
+      expect(ctx.pastedBodies()).toBe(1)
+      expect(ctx.offered()).toBeNull()
+
+      ctx.accepted()
+      const retried = await ctx.send()
+      expect(retried.state).toBe('queued')
+      // The exact replay reuses the draft the dialog held, so the body is pasted exactly once.
+      expect(ctx.pastedBodies()).toBe(1)
+      expect(ctx.prompts[1].options.bodyAlreadyPasted).toBe(true)
+      expect(ctx.offered()).toEqual(expect.any(String))
     } finally {
       ctx.db.close()
     }

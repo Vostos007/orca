@@ -20,6 +20,24 @@ export function markFencedDispatchMailHandedToTerminal(
     .run(messageId)
 }
 
+/** The body chunks reached the terminal but Enter is still owed (e.g. withheld for a dialog). */
+export function markFencedDispatchMailBodyPasted(db: OrchestrationDb, messageId: string): void {
+  ensureFencedDispatchMail(db)
+  db.db
+    .prepare(
+      "UPDATE fenced_dispatch_mail SET pasted_at = datetime('now') WHERE message_id = ? AND pasted_at IS NULL"
+    )
+    .run(messageId)
+}
+
+export function isFencedDispatchMailBodyPasted(db: OrchestrationDb, messageId: string): boolean {
+  ensureFencedDispatchMail(db)
+  return (
+    db.db.prepare('SELECT pasted_at FROM fenced_dispatch_mail WHERE message_id = ?').get(messageId)
+      ?.pasted_at != null
+  )
+}
+
 export function isFencedDispatchMailOffered(db: OrchestrationDb, messageId: string): boolean {
   ensureFencedDispatchMail(db)
   return (
@@ -50,6 +68,7 @@ function ensureFencedDispatchMail(db: OrchestrationDb): void {
       actor_label TEXT NOT NULL,
       body TEXT NOT NULL,
       offered_at TEXT,
+      pasted_at TEXT,
       acknowledged_at TEXT
     )
   `)
@@ -59,6 +78,13 @@ function ensureFencedDispatchMail(db: OrchestrationDb): void {
       .get()
   ) {
     db.db.exec('ALTER TABLE fenced_dispatch_mail ADD COLUMN offered_at TEXT')
+  }
+  if (
+    !db.db
+      .prepare("SELECT 1 FROM pragma_table_info('fenced_dispatch_mail') WHERE name = 'pasted_at'")
+      .get()
+  ) {
+    db.db.exec('ALTER TABLE fenced_dispatch_mail ADD COLUMN pasted_at TEXT')
   }
 }
 

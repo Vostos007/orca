@@ -3,7 +3,9 @@ import type { OrcaRuntimeService } from '../orca-runtime'
 import {
   fencedDispatchRecipientKey,
   getFencedDispatchMailReplay,
+  isFencedDispatchMailBodyPasted,
   isFencedDispatchMailOffered,
+  markFencedDispatchMailBodyPasted,
   markFencedDispatchMailHandedToTerminal
 } from './db/messages/fenced-dispatch-mail'
 import type { OrchestrationDb } from './db/orchestration-db'
@@ -48,7 +50,8 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
     receipt: HwRunReceipt,
     messageId: string,
     body: string,
-    boundKey: string
+    boundKey: string,
+    checkAdmission: () => Promise<void>
   ): Promise<void> {
     const handle = requireHwRunWorker(db, receipt).dispatch.assignee_handle
     const recipient = currentRecipient(db, receipt)
@@ -63,6 +66,8 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
     ) {
       throw new Error('HW-run protected message terminal is not bound.')
     }
+    // An Enter withheld by a dialog leaves the pasted brief in the composer; replay submits it, never re-pastes.
+    const bodyPasted = isFencedDispatchMailBodyPasted(db, messageId)
     const sent = await runtime.sendTerminalAgentPrompt(
       handle,
       `\nProtected message from Alfredo (act on it; answer it in your report):\n${body}\n`,
@@ -74,12 +79,18 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
         observationTimeoutMs: 0,
         // Never send the protected text to a replacement process behind the same handle.
         expectedBinding: promptExpectedBinding(authority.ptyId, authority.processIncarnation),
+        // A daemon refusal (or a closed PTY master) must fail the send before offered_at is marked.
+        acknowledgeWrite: true,
         withholdSubmitOnDialog: true,
-        beforeWrite: () => {
+        ...(bodyPasted ? { bodyAlreadyPasted: true } : {}),
+        onBodyWritten: () => markFencedDispatchMailBodyPasted(db, messageId),
+        beforeWrite: async () => {
           const current = currentRecipient(db, receipt)
           if (!current || fencedDispatchRecipientKey(current) !== boundKey) {
             throw new Error('HW-run protected message target changed.')
           }
+          // A project paused or revoked while this send waited in the PTY queue stops the write.
+          await checkAdmission()
         }
       }
     )
@@ -96,15 +107,18 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
     receipt: HwRunReceipt,
     messageId: string,
     body: string,
-    boundKey: string
+    boundKey: string,
+    checkAdmission: () => Promise<void>
   ): Promise<void> {
     const inFlight = deliveries.get(messageId)
     if (inFlight) {
       return inFlight
     }
-    const attempt = deliverToWorker(db, receipt, messageId, body, boundKey).finally(() => {
-      deliveries.delete(messageId)
-    })
+    const attempt = deliverToWorker(db, receipt, messageId, body, boundKey, checkAdmission).finally(
+      () => {
+        deliveries.delete(messageId)
+      }
+    )
     deliveries.set(messageId, attempt)
     return attempt
   }
@@ -115,10 +129,11 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
     receipt: HwRunReceipt,
     messageId: string,
     body: string,
-    boundKey: string
+    boundKey: string,
+    checkAdmission: () => Promise<void>
   ): Promise<void> {
     if (!isFencedDispatchMailOffered(db, messageId)) {
-      await deliverOnce(db, receipt, messageId, body, boundKey)
+      await deliverOnce(db, receipt, messageId, body, boundKey, checkAdmission)
     }
   }
 
@@ -162,7 +177,7 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
           body
         })
         if (prior) {
-          await ensureOffered(db, request.receipt, prior, body, boundKey)
+          await ensureOffered(db, request.receipt, prior, body, boundKey, checkAdmission)
           return { state: 'queued', message_id: prior }
         }
       }
@@ -178,7 +193,7 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
       await checkAdmission()
       const prior = getFencedDispatchMailReplay(db, { operationId, actor, recipientKey: key, body })
       if (prior) {
-        await ensureOffered(db, request.receipt, prior, body, key)
+        await ensureOffered(db, request.receipt, prior, body, key, checkAdmission)
         return { state: 'queued', message_id: prior }
       }
       const fresh = currentRecipient(db, request.receipt)
@@ -189,7 +204,7 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
       if (result.state !== 'queued') {
         return { state: result.state }
       }
-      await ensureOffered(db, request.receipt, result.messageId, body, key)
+      await ensureOffered(db, request.receipt, result.messageId, body, key, checkAdmission)
       return { state: 'queued', message_id: result.messageId }
     }
   }

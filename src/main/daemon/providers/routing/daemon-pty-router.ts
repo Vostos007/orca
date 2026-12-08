@@ -174,6 +174,9 @@ export class DaemonPtyRouter implements IPtyProvider {
   write = (id: string, data: string): boolean => this.adapterFor(id).write(id, data)
   writeWithSettlement = (id: string, data: string): Promise<WriteSettlement> =>
     this.adapterFor(id).writeWithSettlement(id, data)
+  writeAcknowledged = (id: string, data: string, options?: { expectedIncarnationId?: string }) =>
+    this.adapterFor(id).writeAcknowledged?.(id, data, options) ??
+    this.adapterFor(id).writeWithSettlement(id, data)
   resize = (id: string, cols: number, rows: number): void =>
     this.adapterFor(id).resize(id, cols, rows)
   pauseProducer = (id: string): void => this.adapterFor(id).pauseProducer(id)
@@ -216,9 +219,8 @@ export class DaemonPtyRouter implements IPtyProvider {
     this.adapterFor(id).acknowledgeDataEvent(id, charCount)
   hasChildProcesses = (id: string): Promise<boolean> => this.adapterFor(id).hasChildProcesses(id)
 
-  async getForegroundProcess(id: string): Promise<string | null> {
-    return this.adapterFor(id).getForegroundProcess(id)
-  }
+  getForegroundProcess = async (id: string): Promise<string | null> =>
+    this.adapterFor(id).getForegroundProcess(id)
 
   supportsForegroundObservation(id: string): boolean {
     return this.targetInspection.supportsForegroundObservation(id)
@@ -235,9 +237,8 @@ export class DaemonPtyRouter implements IPtyProvider {
     return this.adapterFor(id).confirmForegroundProcess(id)
   }
 
-  async confirmShellForeground(id: string): Promise<boolean> {
-    return (await this.adapterFor(id).confirmShellForeground?.(id)) ?? false
-  }
+  confirmShellForeground = async (id: string): Promise<boolean> =>
+    (await this.adapterFor(id).confirmShellForeground?.(id)) ?? false
 
   async serialize(ids: string[]): Promise<string> {
     return this.current.serialize(ids)

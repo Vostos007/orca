@@ -8,7 +8,7 @@ import type {
   RuntimeAgentPromptWriteOptions
 } from './agent-prompt-write-options'
 import { assertAgentPromptRequestActive, waitForAgentPromptPromise } from './agent-prompt-signals'
-import { OrcaRuntimeWithResubmitHeldAgentPrompt } from './terminal-agent-prompt-resubmit'
+import { OrcaRuntimeWithAgentPromptSubmitDelay } from './terminal-agent-prompt-submit-delay'
 import { detectTerminalWaitBlockedReason } from '../wait/terminal-wait-detection'
 import { isHeadlessScreenLagging } from '../wait/blocked-tail-screen-clear'
 import {
@@ -35,7 +35,42 @@ function readSubmitHoldOnScreen(
 }
 
 /** Checks a prompt write runs before it types or submits. */
-export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeWithResubmitHeldAgentPrompt {
+export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeWithAgentPromptSubmitDelay {
+  /** Fenced or acknowledged prompts prove each write reached the live PTY before it counts as
+   *  delivered; a refusal (including a daemon-side incarnation mismatch) throws instead of a
+   *  silent lost write. */
+  protected async writeAgentPromptInput(
+    ptyId: string,
+    data: string,
+    options: RuntimeAgentPromptWriteOptions,
+    failure: string
+  ): Promise<void> {
+    const controller = this.ptyController
+    if (
+      controller?.writeAcknowledged === undefined ||
+      (options.acknowledgeWrite !== true && options.expectedBinding === undefined)
+    ) {
+      if (!controller?.write(ptyId, data, options.inputKind)) {
+        throw new Error(failure)
+      }
+      return
+    }
+    // Only a runtime-known incarnation can fence the daemon write; a synthetic binding has no daemon match.
+    const expectedIncarnationId =
+      options.expectedBinding && this.ptysById.get(ptyId)?.incarnationId != null
+        ? options.expectedBinding.processIncarnation
+        : undefined
+    const settlement = await controller.writeAcknowledged(
+      ptyId,
+      data,
+      options.inputKind,
+      expectedIncarnationId === undefined ? undefined : { expectedIncarnationId }
+    )
+    if (settlement.outcome !== 'accepted') {
+      throw new Error(failure)
+    }
+  }
+
   protected createAgentPromptWritabilityGuard(
     handle: string,
     ptyId: string,

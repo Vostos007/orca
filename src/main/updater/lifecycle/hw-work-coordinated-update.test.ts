@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { HwWorkCoordinatedUpdate } from './hw-work-coordinated-update'
 
@@ -160,4 +161,25 @@ test('a journal write that cannot start leaves neither journal nor temporary fil
   await expect(server.create().allowDesktopInstall(from, target)).rejects.toThrow()
   await expect(readFile(journal)).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await readdir(root)).toEqual([])
+})
+
+test('a second recordAttempt cannot clobber the first journal and fails with EEXIST', async () => {
+  const update = new HwWorkCoordinatedUpdate(journal, async () => ({}))
+  const attempt = {
+    id: randomUUID(),
+    version: target,
+    desktopFrom: from,
+    serverFrom: from,
+    sha256
+  }
+  type JournalAttempt = typeof attempt
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the private journal writer under test.
+  const writer = update as unknown as { recordAttempt: (entry: JournalAttempt) => Promise<void> }
+  await writer.recordAttempt(attempt)
+  await expect(writer.recordAttempt({ ...attempt, id: randomUUID() })).rejects.toMatchObject({
+    code: 'EEXIST'
+  })
+  // The first journal is intact and no temporary file remains.
+  expect(JSON.parse(await readFile(journal, 'utf8'))).toEqual(attempt)
+  expect(await readdir(root)).toEqual(['update.json'])
 })

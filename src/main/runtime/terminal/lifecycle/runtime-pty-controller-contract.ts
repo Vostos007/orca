@@ -158,6 +158,14 @@ export type RuntimePtyController = {
     data: string,
     inputKind: TerminalInputKind
   ): WriteSettlement | Promise<WriteSettlement>
+  /** Acknowledged write a fenced prompt needs: the provider (or its daemon) answers after the bytes
+   *  were delivered or refused; `expectedIncarnationId` refuses a replaced session before any byte lands. */
+  writeAcknowledged?(
+    ptyId: string,
+    data: string,
+    inputKind: TerminalInputKind,
+    options?: { expectedIncarnationId?: string }
+  ): WriteSettlement | Promise<WriteSettlement>
   /** Attach existing local daemon output without creating, resizing or focusing; refuse uncertain, SSH-scoped or non-daemon sessions. */
   attach?(ptyId: string): Promise<boolean>
   kill(ptyId: string): boolean

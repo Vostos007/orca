@@ -42,4 +42,48 @@ describe('exit causes the daemon reports', () => {
   it('a bare -1 with no producer cause still reads as an unconfirmed stop', () => {
     expect(resolveUnreportedExitCause(-1)).toEqual({ kind: 'unknown', reason: 'stop_unverified' })
   })
+
+  it('a fenced write whose session was replaced is refused before any byte reaches the new process', async () => {
+    const written: string[] = []
+    const recordedInput: string[] = []
+    const options = {
+      host: {
+        // The daemon respawned the session under the same id: its incarnation is now inc-2.
+        sessionIncarnation: (sessionId: string) => (sessionId === 's1' ? 'inc-2' : undefined),
+        write: (_sessionId: string, data: string) => {
+          written.push(data)
+        }
+      },
+      attachments: {
+        recordInput: (sessionId: string) => recordedInput.push(sessionId),
+        clearInput: () => {}
+      },
+      connections: { get: () => ({ clientId: 'client', streamSocket: {} }) },
+      streamDataBatcher: { enqueueControlEvent: () => {}, flush: () => {} }
+    }
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: a write reads only these collaborators.
+    const router = new DaemonRequestRouter(options as never)
+    const fenced = {
+      id: 'r1',
+      type: 'write' as const,
+      payload: { sessionId: 's1', data: 'protected text', expectedIncarnationId: 'inc-1' }
+    }
+    await expect(router.route('client', fenced)).rejects.toThrow('terminal_handle_stale')
+    // Zero bytes and zero recorded input reached the replacement session.
+    expect(written).toEqual([])
+    expect(recordedInput).toEqual([])
+
+    // A matching fence, and the legacy fence-less write, still deliver.
+    await router.route('client', {
+      id: 'r2',
+      type: 'write' as const,
+      payload: { sessionId: 's1', data: 'a', expectedIncarnationId: 'inc-2' }
+    })
+    await router.route('client', {
+      id: 'r3',
+      type: 'write' as const,
+      payload: { sessionId: 's1', data: 'b' }
+    })
+    expect(written).toEqual(['a', 'b'])
+  })
 })

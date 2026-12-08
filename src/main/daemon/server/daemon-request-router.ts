@@ -109,7 +109,12 @@ export class DaemonRequestRouter {
         setPtyOwnerHostColors(request.payload.colors)
         return {}
       case 'write':
-        return this.write(client, request.payload.sessionId, request.payload.data)
+        return this.write(
+          client,
+          request.payload.sessionId,
+          request.payload.data,
+          request.payload.expectedIncarnationId
+        )
       case 'resize':
         return this.resize(
           client,
@@ -220,8 +225,16 @@ export class DaemonRequestRouter {
   private write(
     client: ConnectedDaemonClient | undefined,
     sessionId: string,
-    data: string
+    data: string,
+    expectedIncarnationId?: string
   ): Record<string, never> {
+    // The session may have been replaced under the same id while a client still holds the old binding.
+    if (
+      expectedIncarnationId !== undefined &&
+      this.options.host.sessionIncarnation(sessionId) !== expectedIncarnationId
+    ) {
+      throw new Error('terminal_handle_stale')
+    }
     try {
       this.options.attachments.recordInput(sessionId)
       this.options.host.write(sessionId, data)

@@ -34,9 +34,12 @@ import {
   inspectProcessFromRuntimeController,
   probePtyLivenessFromRuntimeController,
   resizePtyFromRuntimeController,
-  waitForRendererSerializerFromRuntimeController,
-  writePtyFromRuntimeController
+  waitForRendererSerializerFromRuntimeController
 } from './operations'
+import {
+  writePtyFromRuntimeController,
+  writeAcknowledgedPtyFromRuntimeController
+} from './write-operations'
 import {
   canProvideAuthoritativeBufferSnapshotFromRuntimeController,
   serializeProviderBufferFromRuntimeController,
@@ -104,6 +107,8 @@ export function installPtyRuntimeController(deps: PtyRuntimeControllerDeps): voi
     write: (ptyId, data, inputKind) => writePtyFromRuntimeController(deps, ptyId, data, inputKind),
     writeWithSettlement: (ptyId, data, inputKind) =>
       writePtyFromRuntimeController(deps, ptyId, data, inputKind, { waitForSettlement: true }),
+    writeAcknowledged: (ptyId, data, inputKind, options) =>
+      writeAcknowledgedPtyFromRuntimeController(deps, ptyId, data, inputKind, options),
     probePtyLiveness: (ptyId) => probePtyLivenessFromRuntimeController(deps, ptyId),
     // Attach-only ingestion serves unmounted daemon sessions without creating/resizing; SSH uses leases and local PTYs already stream.
     attach: (ptyId) => attachPtyFromRuntimeController(deps, ptyId),

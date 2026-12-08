@@ -1,7 +1,10 @@
 import { DaemonPtySessionSpawn } from './daemon-pty-session-spawn'
 import { PtyWriteUnavailableError } from '../../../providers/pty/write-unavailable-error'
+import { DaemonConnectionLostError, DaemonRequestTimeoutError } from '../../protocol/daemon-errors'
 import {
+  WRITE_ACCEPTED,
   writeRefused,
+  writeUnverifiable,
   type WriteSettlement
 } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 
@@ -47,6 +50,46 @@ export abstract class DaemonPtySessionInput extends DaemonPtySessionSpawn {
       this.armWriteRecovery(id)
     }
     return settlement
+  }
+
+  /** A fenced prompt needs the daemon's own answer: a refused or incarnation-mismatched write never lands. */
+  async writeAcknowledged(
+    id: string,
+    data: string,
+    options?: { expectedIncarnationId?: string }
+  ): Promise<WriteSettlement> {
+    if (this.inputClosedIncarnations.isClosed(id, this.ptyInventory.currentIncarnation(id))) {
+      return writeRefused('provider_refused_write')
+    }
+    let recoverable: boolean
+    try {
+      recoverable = this.prepareWrite(id)
+    } catch (error) {
+      if (error instanceof PtyWriteUnavailableError) {
+        return writeRefused('endpoint_awaiting_recovery')
+      }
+      throw error
+    }
+    try {
+      await this.client.request('write', {
+        sessionId: id,
+        data,
+        ...(options?.expectedIncarnationId !== undefined
+          ? { expectedIncarnationId: options.expectedIncarnationId }
+          : {})
+      })
+      return WRITE_ACCEPTED
+    } catch (error) {
+      // A transport loss or timeout cannot prove the daemon took nothing; a refusal reply can.
+      const timeout = error instanceof DaemonRequestTimeoutError
+      const provenRefusal = !timeout && !(error instanceof DaemonConnectionLostError)
+      if (!provenRefusal && recoverable) {
+        this.armWriteRecovery(id)
+      }
+      return provenRefusal
+        ? writeRefused('provider_refused_write')
+        : writeUnverifiable(timeout ? 'settlement_timeout' : 'transport_settlement_lost', true)
+    }
   }
 
   protected prepareWrite(id: string): boolean {

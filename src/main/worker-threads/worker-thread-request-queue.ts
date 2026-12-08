@@ -180,6 +180,17 @@ export class WorkerThreadRequestQueue<
       this.host.scheduleIdleTeardown()
       return
     }
+    // A call landing while the idle-teardown worker still retires waits it out and respawns
+    // instead of failing the queued call as worker-unavailable.
+    if (this.host.isRetiring) {
+      void this.host
+        .retired()
+        .catch(() => undefined)
+        .then(() => {
+          this.pump()
+        })
+      return
+    }
     const worker = this.queue[0]?.targetWorker ?? this.host.ensure()
     if (!worker) {
       this.failQueuedAsUnavailable()

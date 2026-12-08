@@ -85,6 +85,21 @@ export class LocalPtyProvider implements IPtyProvider {
   writeWithSettlement(id: string, data: string): WriteSettlement {
     return writeLocalPty(id, data) ? WRITE_ACCEPTED : writeRefused('provider_refused_write')
   }
+
+  // Same-process writes are their own acknowledgement; the incarnation fence still guards a replaced session.
+  writeAcknowledged(
+    id: string,
+    data: string,
+    options?: { expectedIncarnationId?: string }
+  ): WriteSettlement {
+    if (
+      options?.expectedIncarnationId !== undefined &&
+      ptyIncarnations.get(id) !== options.expectedIncarnationId
+    ) {
+      return writeRefused('provider_refused_write')
+    }
+    return this.writeWithSettlement(id, data)
+  }
   resize(id: string, cols: number, rows: number): void {
     resizeLocalPty(id, cols, rows)
   }

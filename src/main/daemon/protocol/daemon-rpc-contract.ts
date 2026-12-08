@@ -90,6 +90,8 @@ export type WriteRequest = {
   payload: {
     sessionId: string
     data: string
+    /** Refuse the write when the live session's incarnation differs; omitted stays backwards compatible. */
+    expectedIncarnationId?: string
   }
 }
 

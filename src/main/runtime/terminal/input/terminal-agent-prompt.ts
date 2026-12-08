@@ -1,7 +1,6 @@
 import {
   agentPromptObservationSignal,
   assertAgentPromptRequestActive,
-  waitForAgentPromptDelay,
   waitForAgentPromptPromise
 } from './agent-prompt-signals'
 import { assertTerminalInputAdmitted } from './terminal-input-admission'
@@ -13,12 +12,9 @@ import type {
 } from '../../../../shared/terminal/runtime/runtime-terminal-send-contract'
 
 import {
-  AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS,
   AGENT_PROMPT_SUBMIT,
   agentPromptSubmitJoinsPasteFrame,
-  getAgentPromptHeldSubmitBudgetMs,
-  getAgentPromptSubmitDelayMs,
-  resolveAgentPromptSubmitDelayForAgent
+  getAgentPromptHeldSubmitBudgetMs
 } from '../../../../shared/agent-launch/startup/agent-prompt-injection'
 
 import {
@@ -71,8 +67,10 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
     const submitWithPaste = agentPromptSubmitJoinsPasteFrame(
       pty?.foregroundAgent ?? pty?.launchAgent
     )
+    // A submit-only replay cannot join a paste that already happened, so it never takes the OMP frame.
+    const joinsSubmit = submitWithPaste && options.bodyAlreadyPasted !== true
     const waitTextCache: AgentPromptWaitTextCache = {}
-    const preSubmitBaseline = submitWithPaste
+    const preSubmitBaseline = joinsSubmit
       ? this.getAgentPromptActivity(handle, ptyId, waitTextCache)
       : undefined
     const { assertWritable, beforeWrite } = this.createAgentPromptWritabilityGuard(
@@ -105,7 +103,8 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
         prepareWindowsAntigravityPromptWrite({
           platform: writeHostPlatform,
           pty: this.ptysById.get(ptyId),
-          pastePayload,
+          // A submit-only replay stages no file: the paste it would carry already sits in the composer.
+          pastePayload: options.bodyAlreadyPasted === true ? '' : pastePayload,
           prompt: options.promptForSchedule,
           inputKind: options.inputKind,
           signal: admissionSignal
@@ -127,41 +126,38 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
         : this.createAgentPromptRenderGate(ptyId, activeWrite.pasteIngestMs, activeWrite.prompt)
       // Claude can lose the start of a large bracketed paste split across writes; send the whole frame together.
       renderGate?.arm()
-      const initialWrite = submitWithPaste
-        ? activeWrite.pastePayload + AGENT_PROMPT_SUBMIT
-        : activeWrite.pastePayload
+      const initialWrite = options.bodyAlreadyPasted
+        ? ''
+        : joinsSubmit
+          ? activeWrite.pastePayload + AGENT_PROMPT_SUBMIT
+          : activeWrite.pastePayload
       assertTerminalInputAdmitted(this, ptyId, options.inputSource)
-      if (!this.ptyController?.write(ptyId, initialWrite, options.inputKind)) {
-        throw new Error('terminal_not_writable')
+      if (initialWrite !== '') {
+        await this.writeAgentPromptInput(ptyId, initialWrite, options, 'terminal_not_writable')
+        pastedAt = Date.now()
+        this.windowsAntigravityPromptFiles.track(ptyId, stagedFilePath)
+        options.onBodyWritten?.()
+      } else {
+        // The body write is this send's own "pasted" moment for foreign-input and hold checks.
+        pastedAt = Date.now()
       }
-      pastedAt = Date.now()
-      this.windowsAntigravityPromptFiles.track(ptyId, stagedFilePath)
-      if (submitWithPaste) {
+      if (joinsSubmit) {
         enteredAt = pastedAt
         options.onSubmitWritten?.()
       }
       let checkSubmitHoldNow:
         | ((current: AgentPromptActivity) => RuntimeTerminalPromptSubmitHold | null)
         | null = null
-      if (!submitWithPaste) {
+      if (!joinsSubmit) {
         // Once paste is accepted, only host cancellation can suppress its first Enter.
-        if (renderGate) {
-          renderWait = await waitForAgentPromptPromise(renderGate.wait(), deliverySignal)
-        } else if (options.composerReady) {
-          await waitForAgentPromptDelay(
-            AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS + activeWrite.pasteIngestMs,
-            deliverySignal
-          )
-        } else {
-          // With no render gate (a flagged `claude --model opus`), a pending launch watch holds Enter until the composer mounts.
-          const launchWatch = this.launchComposerReadyByPtyId.get(ptyId) ?? Promise.resolve(true)
-          await waitForAgentPromptPromise(launchWatch, deliverySignal)
-          const agent = this.getPtyAgent(ptyId)
-          const submitDelayMs = activeWrite.prompt
-            ? resolveAgentPromptSubmitDelayForAgent(writeHostPlatform, activeWrite.prompt, agent)
-            : getAgentPromptSubmitDelayMs(writeHostPlatform, activeWrite.pasteByteLength)
-          await waitForAgentPromptDelay(submitDelayMs, deliverySignal)
-        }
+        renderWait = await this.waitAgentPromptSubmitDelay(
+          ptyId,
+          options,
+          activeWrite,
+          writeHostPlatform,
+          renderGate,
+          deliverySignal
+        )
         const lastWrite = (): Promise<void> =>
           beforeWrite(deliverySignal).catch((error: unknown) => {
             throw options.suffixFailureError ? new Error(options.suffixFailureError) : error
@@ -178,7 +174,7 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
       assertWritable(deliverySignal)
       baseline = preSubmitBaseline ?? this.getAgentPromptActivity(handle, ptyId, waitTextCache)
       // A withheld Enter leaves the pasted brief for the caller to report, not a failed send.
-      if (!submitWithPaste && !withheldFor) {
+      if (!joinsSubmit && !withheldFor) {
         const submitCatchUp = permission.catchUpIfLagging(baseline, deliverySignal, waitTextCache)
         if (submitCatchUp) {
           await submitCatchUp
@@ -188,9 +184,12 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
         withheldFor = checkSubmitHoldNow?.(baseline) ?? null
         if (!withheldFor) {
           permission.assertSubmitSafe(baseline)
-          if (!this.ptyController?.write(ptyId, AGENT_PROMPT_SUBMIT, options.inputKind)) {
-            throw new Error(options.suffixFailureError ?? 'terminal_not_writable')
-          }
+          await this.writeAgentPromptInput(
+            ptyId,
+            AGENT_PROMPT_SUBMIT,
+            options,
+            options.suffixFailureError ?? 'terminal_not_writable'
+          )
           enteredAt = Date.now()
           options.onSubmitWritten?.()
         }
@@ -206,7 +205,7 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
     }
     const submits = withheldFor
       ? 0
-      : submitWithPaste
+      : joinsSubmit
         ? 1
         : 1 +
           (await this.resubmitHeldAgentPromptForSend(

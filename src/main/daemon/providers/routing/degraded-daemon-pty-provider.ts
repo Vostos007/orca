@@ -130,9 +130,12 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
     return await this.providerFor(id).writeWithSettlement(id, data)
   }
 
-  resize(id: string, cols: number, rows: number): void {
+  writeAcknowledged = (id: string, data: string, options?: { expectedIncarnationId?: string }) =>
+    this.providerFor(id).writeAcknowledged?.(id, data, options) ??
+    this.providerFor(id).writeWithSettlement(id, data)
+
+  resize = (id: string, cols: number, rows: number): void =>
     this.providerFor(id).resize(id, cols, rows)
-  }
 
   pauseProducer(id: string): void {
     this.providerFor(id).pauseProducer?.(id)
@@ -153,13 +156,9 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
     await this.providerFor(id).sendSignal(id, signal)
   }
 
-  async getCwd(id: string): Promise<string> {
-    return this.providerFor(id).getCwd(id)
-  }
+  getCwd = async (id: string): Promise<string> => this.providerFor(id).getCwd(id)
 
-  async getInitialCwd(id: string): Promise<string> {
-    return this.providerFor(id).getInitialCwd(id)
-  }
+  getInitialCwd = async (id: string): Promise<string> => this.providerFor(id).getInitialCwd(id)
 
   async getAppliedSize(id: string): Promise<{ cols: number; rows: number } | null> {
     return (await this.providerFor(id).getAppliedSize?.(id)) ?? null
