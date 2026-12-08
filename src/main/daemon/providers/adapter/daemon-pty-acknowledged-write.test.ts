@@ -1,6 +1,10 @@
 import { expect, it } from 'vitest'
 import { DaemonPtyAdapter } from './daemon-pty-adapter'
-import { DaemonConnectionLostError, DaemonProtocolError } from '../../protocol/daemon-errors'
+import {
+  DaemonConnectionLostError,
+  DaemonProtocolError,
+  SessionNotFoundError
+} from '../../protocol/daemon-errors'
 import { WRITE_ACCEPTED } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 
 type WriteRequestPayload = { sessionId: string; data: string; expectedIncarnationId?: string }
@@ -83,4 +87,30 @@ it('reports a daemon refusal as a proven refused settlement, and a lost transpor
   const lost = acknowledgedAdapter(new DaemonConnectionLostError('Not connected'))
   const settlement = await lost.adapter.writeAcknowledged('s1', 'x')
   expect(settlement.outcome).toBe('unverifiable')
+})
+
+it('a daemon error that may follow a partial write stays unverifiable, never a refusal', async () => {
+  // session-input-path can throw AFTER session.write() lands bytes (input closed mid-write, a
+  // native EIO failure), so its reply error cannot prove zero bytes. A refusal here would clear
+  // ambiguous_at and let replay double-paste; the unverifiable settlement preserves it.
+  const inputClosedAfterWrite = acknowledgedAdapter(new Error('Session input closed: s1'))
+  expect(await inputClosedAfterWrite.adapter.writeAcknowledged('s1', 'protected text')).toEqual({
+    outcome: 'unverifiable',
+    reason: 'endpoint_write_threw',
+    bytesHandedToTransport: true
+  })
+
+  const partialWriteIoFailure = acknowledgedAdapter(new DaemonProtocolError('write failed: EIO'))
+  expect(await partialWriteIoFailure.adapter.writeAcknowledged('s1', 'x')).toEqual({
+    outcome: 'unverifiable',
+    reason: 'endpoint_write_threw',
+    bytesHandedToTransport: true
+  })
+
+  // The pre-write refusals stay proven: a vanished session wrote no byte.
+  const sessionGone = acknowledgedAdapter(new SessionNotFoundError('s1'))
+  expect(await sessionGone.adapter.writeAcknowledged('s1', 'x')).toEqual({
+    outcome: 'refused',
+    reason: 'provider_refused_write'
+  })
 })

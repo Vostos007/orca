@@ -272,12 +272,22 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
     for (let retry = 0; screen === null && retry < SUBMIT_HOLD_SCREEN_RETRIES; retry += 1) {
       screen = await this.readCurrentTerminalWaitScreen(ptyId)
     }
+    // A screenless provider-snapshot PTY answers with the synthetic `{ lines: [] }` fallback, which
+    // reads as "no dialog"; an unknown grid is not that, so fail-closed callers refuse the write.
+    const syntheticEmptyScreen =
+      screen !== null &&
+      screen !== undefined &&
+      screen.lines.length === 0 &&
+      this.readWholeScreenModel(ptyId) === null
+    if (
+      failClosedOnUnreadable &&
+      (screen === null || screen === undefined || syntheticEmptyScreen)
+    ) {
+      return 'agent-interactive-prompt'
+    }
     return (
-      (screen
-        ? readSubmitHoldOnScreen(screen, briefDrafts)
-        : failClosedOnUnreadable
-          ? 'agent-interactive-prompt'
-          : null) ?? this.readAgentPromptPermissionHold(handle, ptyId, permissionBaseline)
+      (screen ? readSubmitHoldOnScreen(screen, briefDrafts) : null) ??
+      this.readAgentPromptPermissionHold(handle, ptyId, permissionBaseline)
     )
   }
 

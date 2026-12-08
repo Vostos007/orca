@@ -215,7 +215,11 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
           continue
         }
         consecutiveGoneReads = 0
-        // Screen reads precede the caller's hook: the re-read judges a fresh grid after the main read's own yield.
+        // The caller's admission hook precedes the re-read and permission check that gate Enter: its
+        // await can repaint the draft into a dialog or revoke the recipient, so Enter must judge the
+        // post-hook state, never the pre-hook one.
+        await options.beforeWrite?.(ptyId)
+        // The re-read judges a fresh grid after the main read's own yield and the hook's await.
         if (!blind) {
           if (!(await holdsPrompt())) {
             if (readsDshDraft || openCode || agent === 'pi' || ++consecutiveGoneReads >= 2) {
@@ -234,8 +238,6 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
         if (await agentPromptSettledWithin(held, 0, options.signal)) {
           return resubmits
         }
-        // The caller's admission hook is the LAST await: no yield opens between its checks and Enter.
-        await options.beforeWrite?.(ptyId)
         // Zero awaits from here to the write dispatch: state and recipients rechecked synchronously.
         held.assertWritable?.()
         options.recheckBeforeWrite?.()

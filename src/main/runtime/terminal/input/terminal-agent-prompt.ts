@@ -154,6 +154,9 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
         assertTerminalInputAdmitted(this, ptyId, options.inputSource)
         // The caller's hook is the last await: its admission and recipient checks judge the final state.
         await beforeWrite(admissionSignal)
+        // A mobile client can claim the input floor while the hook awaits; a desktop paste must not
+        // proceed into a phone-driven composer, so admission is re-judged synchronously here.
+        assertTerminalInputAdmitted(this, ptyId, options.inputSource)
         // Zero awaits from here to the write dispatch: PTY state, admission and recipients rechecked synchronously.
         assertWritable(admissionSignal)
         permission.assertSafe()
@@ -218,6 +221,9 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
           withheldFor = checkSubmitHoldNow?.(preEnterActivity) ?? null
           if (!withheldFor) {
             permission.assertSubmitSafe(preEnterActivity)
+            // Recipients are rechecked synchronously right before the Enter write: a revocation that
+            // landed under the admission hook's await must not receive the submit.
+            options.recheckBeforeWrite?.()
             await this.writeAgentPromptInput(
               ptyId,
               AGENT_PROMPT_SUBMIT,

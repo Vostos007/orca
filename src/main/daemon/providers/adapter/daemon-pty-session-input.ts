@@ -1,12 +1,41 @@
 import { DaemonPtySessionSpawn } from './daemon-pty-session-spawn'
 import { PtyWriteUnavailableError } from '../../../providers/pty/write-unavailable-error'
-import { DaemonConnectionLostError, DaemonRequestTimeoutError } from '../../protocol/daemon-errors'
+import {
+  DaemonConnectionLostError,
+  DaemonRequestTimeoutError,
+  SessionNotFoundError
+} from '../../protocol/daemon-errors'
 import {
   WRITE_ACCEPTED,
   writeRefused,
   writeUnverifiable,
   type WriteSettlement
 } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
+
+/** A refusal the daemon proves before session-input-path can land a byte: only these clear a
+ *  durable mailbox fence, because any other reply error may come from a write that already
+ *  landed (session-input-path throws input-closed and native I/O errors after session.write). */
+function isProvenPreWriteRefusal(error: unknown): boolean {
+  if (error instanceof SessionNotFoundError) {
+    return true
+  }
+  if (error instanceof DaemonRequestTimeoutError || error instanceof DaemonConnectionLostError) {
+    return false
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return (
+    message.includes('terminal_handle_stale') ||
+    message.includes('session_not_found') ||
+    message.includes('Session not found') ||
+    message.includes('unknown_method') ||
+    message.includes('method_not_found') ||
+    // The local form an older daemon answers an unknown request type with, pre-write by construction.
+    message.includes('Unknown request type') ||
+    message.includes('invalid_params') ||
+    // The router's write_fenced params validation, thrown before any byte is dispatched.
+    message.includes('write_fenced requires expectedIncarnationId')
+  )
+}
 
 export abstract class DaemonPtySessionInput extends DaemonPtySessionSpawn {
   getPtyAvailability(id: string): boolean | null {
@@ -81,15 +110,25 @@ export abstract class DaemonPtySessionInput extends DaemonPtySessionSpawn {
       )
       return WRITE_ACCEPTED
     } catch (error) {
-      // A transport loss or timeout cannot prove the daemon took nothing; a refusal reply can.
+      // A transport loss or timeout cannot prove the daemon took nothing; only a pre-write refusal
+      // reply can. Anything else may be a post-write failure, which keeps the fence ambiguous so
+      // replay cannot double-paste behind a cleared ambiguous_at.
       const timeout = error instanceof DaemonRequestTimeoutError
-      const provenRefusal = !timeout && !(error instanceof DaemonConnectionLostError)
+      const provenRefusal = isProvenPreWriteRefusal(error)
       if (!provenRefusal && recoverable) {
         this.armWriteRecovery(id)
       }
-      return provenRefusal
-        ? writeRefused('provider_refused_write')
-        : writeUnverifiable(timeout ? 'settlement_timeout' : 'transport_settlement_lost', true)
+      if (provenRefusal) {
+        return writeRefused('provider_refused_write')
+      }
+      return writeUnverifiable(
+        timeout
+          ? 'settlement_timeout'
+          : error instanceof DaemonConnectionLostError
+            ? 'transport_settlement_lost'
+            : 'endpoint_write_threw',
+        true
+      )
     }
   }
 

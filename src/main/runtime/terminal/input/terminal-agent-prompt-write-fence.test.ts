@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest'
 import { OrcaRuntimeService } from '../../orca-runtime'
 import { AGENT_PROMPT_BRACKETED_PASTE_END } from '../../../../shared/agent-launch/startup/agent-prompt-injection'
+import { TerminalInputPausedError } from './terminal-input-admission'
+import type { RuntimeTerminalDriverState } from '../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
 import {
   WRITE_ACCEPTED,
   writeRefused,
@@ -27,6 +29,7 @@ type RuntimeInternals = {
   handles: Map<string, unknown>
   headlessTerminals: Map<string, { writeChain: Promise<void> }>
   readCurrentTerminalWaitScreen: (ptyId: string) => Promise<unknown>
+  readWholeScreenModel: (ptyId: string) => unknown
   recordAgentPromptPermissionObservation: (ptyId: string) => void
 }
 
@@ -144,6 +147,41 @@ it('refuses the paste with zero bytes when the pre-write dialog screen stays unr
   }
 })
 
+it('refuses the paste with zero bytes when no screen model exists and the read returns the synthetic empty fallback', async () => {
+  const ctx = await createAgyRuntime(() => WRITE_ACCEPTED)
+  try {
+    // A provider-snapshot PTY without a readable screen model answers `{ lines: [] }`: the unknown
+    // grid must not read as a dialog-free screen the body paste may proceed on.
+    ctx.internals.readCurrentTerminalWaitScreen = async () => ({
+      lines: [],
+      isAlternateScreen: false,
+      sequence: 1,
+      generation: 1
+    })
+    ctx.internals.readWholeScreenModel = () => null
+    let markedAmbiguous = 0
+    let uncertainMarks = 0
+    await expect(
+      ctx.send({
+        ...AGY_MAIL_OPTIONS,
+        onBeforeFirstWrite: () => {
+          markedAmbiguous += 1
+        },
+        onDeliveryUncertain: () => {
+          uncertainMarks += 1
+        }
+      })
+    ).rejects.toThrow('agent_prompt_blocked')
+    // Zero bytes written and ambiguous_at stays NULL: no write-ahead mark, no uncertainty.
+    expect(ctx.acknowledged).toHaveLength(0)
+    expect(ctx.writes).toEqual([])
+    expect(markedAmbiguous).toBe(0)
+    expect(uncertainMarks).toBe(0)
+  } finally {
+    await ctx.runtime.onPtyExit('pty-agy', 0)
+  }
+})
+
 it('marks the write-ahead ambiguity right before the first body write, after every check', async () => {
   const order: string[] = []
   const ctx = await createAgyRuntime((_ptyId, data) => {
@@ -206,6 +244,79 @@ it('withholds Enter when a permission signal arrives during the async admission 
     // The body paste landed; the Enter must not answer the permission prompt.
     expect(ctx.acknowledged.filter((w) => w.data.includes(AGY_PROMPT))).toHaveLength(1)
     expect(ctx.acknowledged.some((w) => w.data === '\r')).toBe(false)
+  } finally {
+    await ctx.runtime.onPtyExit('pty-agy', 0)
+  }
+})
+
+it('writes no Enter when the fenced recipient is revoked under the pre-Enter admission hook', async () => {
+  const ctx = await createAgyRuntime(() => WRITE_ACCEPTED)
+  try {
+    let recipientValid = true
+    const refuseIfRevoked = (): void => {
+      if (!recipientValid) {
+        throw new Error('fenced target changed')
+      }
+    }
+    let beforeWriteCalls = 0
+    let uncertainMarks = 0
+    await expect(
+      ctx.send({
+        ...AGY_MAIL_OPTIONS,
+        beforeWrite: async () => {
+          beforeWriteCalls += 1
+          refuseIfRevoked()
+          if (beforeWriteCalls === 2) {
+            // The pre-Enter hook's own checks pass; the revocation lands under its await, before
+            // the Enter write that must recheck the recipient synchronously.
+            setTimeout(() => {
+              recipientValid = false
+            }, 0)
+            await new Promise((resolve) => setTimeout(resolve, 10))
+          }
+        },
+        recheckBeforeWrite: refuseIfRevoked,
+        onDeliveryUncertain: () => {
+          uncertainMarks += 1
+        }
+      })
+    ).rejects.toThrow('fenced target changed')
+    // The body paste landed; the revoked recipient never received the Enter.
+    expect(ctx.acknowledged.filter((w) => w.data.includes(AGY_PROMPT))).toHaveLength(1)
+    expect(ctx.acknowledged.some((w) => w.data === '\r')).toBe(false)
+    // The landed body keeps the attempt ambiguous instead of a clean retry.
+    expect(uncertainMarks).toBeGreaterThan(0)
+  } finally {
+    await ctx.runtime.onPtyExit('pty-agy', 0)
+  }
+})
+
+it('refuses the desktop paste with zero bytes when a mobile client takes the input floor during beforeWrite', async () => {
+  const ctx = await createAgyRuntime(() => WRITE_ACCEPTED)
+  try {
+    let mobileHasFloor = false
+    const originalGetDriver = ctx.runtime.getDriver.bind(ctx.runtime)
+    ctx.runtime.getDriver = (ptyId: string): RuntimeTerminalDriverState =>
+      mobileHasFloor ? { kind: 'mobile', clientId: 'phone-1' } : originalGetDriver(ptyId)
+    let beforeWriteCalls = 0
+    await expect(
+      ctx.send({
+        ...AGY_MAIL_OPTIONS,
+        inputSource: 'desktop',
+        beforeWrite: async () => {
+          beforeWriteCalls += 1
+          // The phone claims the input floor while the hook awaits, after admission passed.
+          setTimeout(() => {
+            mobileHasFloor = true
+          }, 0)
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+      })
+    ).rejects.toThrow(TerminalInputPausedError)
+    // The desktop paste never reached the phone-driven composer.
+    expect(beforeWriteCalls).toBe(1)
+    expect(ctx.acknowledged).toHaveLength(0)
+    expect(ctx.writes).toEqual([])
   } finally {
     await ctx.runtime.onPtyExit('pty-agy', 0)
   }
@@ -302,6 +413,39 @@ it('writes no retry Enter when the fenced recipient is revoked during the resubm
     // The retry's admission hook was invoked and refused the revoked recipient.
     expect(beforeWriteCalls).toBe(3)
     // The first Enter landed; the revoked recipient never received the retry Enter.
+    expect(ctx.acknowledged.filter((w) => w.data === '\r')).toHaveLength(1)
+    expect(ctx.writes).toEqual([])
+    expect(sent.accepted).toBe(true)
+  } finally {
+    await ctx.runtime.onPtyExit('pty-dsh', 0)
+  }
+})
+
+it('writes no retry Enter when a dialog replaces the held draft during the retry admission hook', async () => {
+  const ctx = await createDshRuntime(() => WRITE_ACCEPTED)
+  try {
+    const dialog =
+      '\x1b[2J\x1bHDsh needs your choice before it can run\r\n  1. Trust and run\r\n  2. Skip\r\n'
+    let beforeWriteCalls = 0
+    const sent = await ctx.send({
+      inputKind: 'driving',
+      composerReady: true,
+      acceptQueued: true,
+      observationTimeoutMs: 0,
+      requestId: 'req-dsh-dialog',
+      acknowledgeWrite: true,
+      expectedBinding: DSH_BINDING,
+      beforeWrite: () => {
+        beforeWriteCalls += 1
+        if (beforeWriteCalls === 3) {
+          // The retry's admission hook: the draft it had already read holds, then a dialog
+          // replaces the composer while the hook runs; the re-read after it must stop Enter.
+          ctx.runtime.onPtyData('pty-dsh', dialog, Date.now())
+        }
+      }
+    })
+    expect(beforeWriteCalls).toBe(3)
+    // The first Enter landed; no retry Enter was written to answer the dialog.
     expect(ctx.acknowledged.filter((w) => w.data === '\r')).toHaveLength(1)
     expect(ctx.writes).toEqual([])
     expect(sent.accepted).toBe(true)
