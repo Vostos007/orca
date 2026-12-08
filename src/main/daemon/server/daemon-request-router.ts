@@ -17,7 +17,7 @@ import { DaemonHealthRequests } from '../health/daemon-health-requests'
 import type { TerminalHistorySeedTransferRegistry } from '../history/seed-transfer/terminal-history-seed-transfer-registry'
 import type { TerminalHost } from '../terminal-host/terminal-host'
 import type { ProviderRelayHost } from '../provider-relay/provider-relay-host'
-import { SessionNotFoundError } from '../protocol/daemon-errors'
+import { DaemonPreWriteRefusalError, SessionNotFoundError } from '../protocol/daemon-errors'
 import { HOST_LOST_EXIT_CAUSE } from '../../../shared/terminal/pty/lifecycle/terminal-exit-cause'
 import type { DaemonRequest, GetSnapshotRequest } from '../protocol/daemon-rpc-contract'
 import { DaemonProcessInspections } from './daemon-process-inspections'
@@ -113,7 +113,10 @@ export class DaemonRequestRouter {
       case 'write_fenced':
         // A fenced request without its fence must fail closed, not degrade to an unfenced write.
         if (request.payload.expectedIncarnationId === undefined) {
-          throw new Error('write_fenced requires expectedIncarnationId')
+          throw new DaemonPreWriteRefusalError(
+            'write_fenced requires expectedIncarnationId',
+            'invalid_params'
+          )
         }
         return this.write(
           client,
@@ -225,7 +228,10 @@ export class DaemonRequestRouter {
       case 'shutdown':
         return answerShutdown(this.options, clientId, request.id, request.payload.killSessions)
     }
-    throw new Error(`Unknown request type: ${(request as { type: string }).type}`)
+    throw new DaemonPreWriteRefusalError(
+      `Unknown request type: ${(request as { type: string }).type}`,
+      'unknown_method'
+    )
   }
 
   private write(
@@ -239,7 +245,7 @@ export class DaemonRequestRouter {
       expectedIncarnationId !== undefined &&
       this.options.host.sessionIncarnation(sessionId) !== expectedIncarnationId
     ) {
-      throw new Error('terminal_handle_stale')
+      throw new DaemonPreWriteRefusalError('terminal_handle_stale', 'terminal_handle_stale')
     }
     try {
       this.options.attachments.recordInput(sessionId)

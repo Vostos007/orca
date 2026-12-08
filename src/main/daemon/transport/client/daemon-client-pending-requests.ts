@@ -45,11 +45,16 @@ export class DaemonPendingRequests {
           const decoded = failure
             ? terminalStartError(response.error, failure.cause, failure.incarnationId)
             : decodeDaemonResponseError(response.error)
-          pending.reject(
+          const rejected =
             decoded instanceof DaemonProtocolError
               ? new DaemonProtocolError(addNodePtyRecoveryHint(response.error))
               : decoded
-          )
+          // The structured refusal code is the only refusal proof a caller may trust, so it must
+          // survive the decode as an Error.code instead of dying with the message-only contract.
+          if (typeof response.errorCode === 'string') {
+            ;(rejected as { code?: string }).code = response.errorCode
+          }
+          pending.reject(rejected)
         }
       }
     }

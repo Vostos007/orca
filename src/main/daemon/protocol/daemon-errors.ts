@@ -47,6 +47,19 @@ export class SessionNotFoundError extends Error {
   }
 }
 
+/** A refusal the daemon proves before dispatching any byte (router param checks, stale handles,
+ *  unknown methods). Its structured errorCode rides the error response, so a client never has to
+ *  trust message text to know zero bytes landed. */
+export class DaemonPreWriteRefusalError extends Error {
+  constructor(
+    message: string,
+    readonly errorCode: string
+  ) {
+    super(message)
+    this.name = 'DaemonPreWriteRefusalError'
+  }
+}
+
 /** The process may still be alive, but no input can reach it through this PTY master. */
 export class SessionInputClosedError extends Error {
   constructor(sessionId: string) {

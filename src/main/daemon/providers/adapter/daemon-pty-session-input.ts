@@ -1,10 +1,6 @@
 import { DaemonPtySessionSpawn } from './daemon-pty-session-spawn'
 import { PtyWriteUnavailableError } from '../../../providers/pty/write-unavailable-error'
-import {
-  DaemonConnectionLostError,
-  DaemonRequestTimeoutError,
-  SessionNotFoundError
-} from '../../protocol/daemon-errors'
+import { DaemonConnectionLostError, DaemonRequestTimeoutError } from '../../protocol/daemon-errors'
 import {
   WRITE_ACCEPTED,
   writeRefused,
@@ -25,27 +21,14 @@ const PRE_WRITE_REFUSAL_CODES = new Set([
  *  durable mailbox fence, because any other reply error may come from a write that already
  *  landed (session-input-path throws input-closed and native I/O errors after session.write). */
 function isProvenPreWriteRefusal(error: unknown): boolean {
-  if (error instanceof SessionNotFoundError) {
-    return true
-  }
   if (error instanceof DaemonRequestTimeoutError || error instanceof DaemonConnectionLostError) {
     return false
   }
+  // Only the structured refusal code is trusted: message text is no transport contract, so an
+  // error without a code — a post-write failure, or an older daemon rejecting write_fenced
+  // without errorCode — fails closed as unverifiable and never clears ambiguous_at.
   const code = (error as { code?: unknown } | null | undefined)?.code
-  if (typeof code === 'string') {
-    return PRE_WRITE_REFUSAL_CODES.has(code)
-  }
-  // Only the message survives daemon transport, so judge the exact refusal text: an includes()
-  // match would let a post-write error whose sessionId contains a token forge a proven refusal.
-  const message = error instanceof Error ? error.message : String(error)
-  return (
-    message === 'terminal_handle_stale' ||
-    // The router's write_fenced params validation, thrown before any byte is dispatched.
-    message === 'write_fenced requires expectedIncarnationId' ||
-    // The local form an older daemon answers an unknown request type with, pre-write by construction.
-    message === 'Unknown request type: write' ||
-    message === 'Unknown request type: write_fenced'
-  )
+  return typeof code === 'string' && PRE_WRITE_REFUSAL_CODES.has(code)
 }
 
 export abstract class DaemonPtySessionInput extends DaemonPtySessionSpawn {

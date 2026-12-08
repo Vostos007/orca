@@ -107,6 +107,20 @@ class ResubmitTestRuntime extends OrcaRuntimeService {
   }
 }
 
+/** A caught-up codex composer grid holding `prompt`: the state the zero-await pre-Enter gate reads. */
+async function codexComposerModel(prompt: string): Promise<RuntimeHeadlessTerminal> {
+  const emulator = new HeadlessEmulator({ cols: 200, rows: 8 })
+  await emulator.write(
+    `\x1b[2J\x1b[1;1H\x1b[1m\u203A\x1b[22m ${prompt}\x1b[2;1Hgpt-5.4 \u00B7 high Fast\x1b[1;${prompt.length + 3}H`
+  )
+  return {
+    emulator,
+    outputSequence: 0,
+    writeChain: Promise.resolve()
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the gate reads only emulator, outputSequence and the reflow/sync fields, all defaulted here.
+  } as unknown as RuntimeHeadlessTerminal
+}
+
 describe('resubmitHeldAgentPrompt single-miss resilience and renderGate ordering', () => {
   const stagedFiles: string[] = []
 
@@ -134,6 +148,8 @@ describe('resubmitHeldAgentPrompt single-miss resilience and renderGate ordering
       getForegroundProcess: async () => null
     })
     runtime.setupAgentPty('codex')
+    // The zero-await gate now fails closed without a live grid, so the loop needs a real composer.
+    runtime.screenModel = await codexComposerModel(PROMPT)
 
     // Sequence of readHeldPromptDraft reads (one per loop iteration; the screen re-read that
     // used to follow the admission hook is gone, replaced by the synchronous pre-Enter gate):
@@ -189,6 +205,8 @@ describe('resubmitHeldAgentPrompt single-miss resilience and renderGate ordering
     })
     runtime.setupAgentPty('codex')
     runtime.setPtyIncarnation('inc-r')
+    // The zero-await gate now fails closed without a live grid, so the loop needs a real composer.
+    runtime.screenModel = await codexComposerModel(PROMPT)
 
     // The composer still holds the prompt on the loop's single screen read, so one gated retry
     // attempts Enter through the acknowledged write.
@@ -355,6 +373,131 @@ describe('resubmitHeldAgentPrompt single-miss resilience and renderGate ordering
     expect(resubmits).toBe(0)
     expect(writes).toEqual([])
     expect(acknowledged).toEqual([])
+  })
+
+  it('a screen model that vanishes under the admission hook stops every retry Enter', async () => {
+    vi.useFakeTimers()
+    const runtime = new ResubmitTestRuntime(null)
+    const writes: string[] = []
+    const acknowledged: string[] = []
+    runtime.setPtyController({
+      write: (_ptyId, data) => {
+        writes.push(data)
+        return true
+      },
+      writeAcknowledged: (_ptyId, data) => {
+        acknowledged.push(data)
+        return WRITE_ACCEPTED
+      },
+      kill: vi.fn(),
+      getForegroundProcess: async () => null
+    })
+    runtime.setupAgentPty('codex')
+    runtime.screenModel = await codexComposerModel(PROMPT)
+
+    // The hook's await is exactly where a data-gap clear (notePtyDataGap) can drop the in-memory
+    // grid: the gate that follows must read the missing model as unreadable, never as a
+    // dialog-free composer an Enter may answer. Old behavior wrote the retry Enter blind.
+    const beforeWrite = async (): Promise<void> => {
+      runtime.screenModel = null
+    }
+    // The wait-screen reads keep reporting the held draft: only the synchronous gate may stop Enter.
+    runtime.draftReads = [PROMPT, PROMPT, PROMPT]
+
+    const baseline: AgentPromptActivity = {
+      generation: 1,
+      permissionSequence: 0,
+      workingSequence: 0,
+      explicitWorkingStartedAt: null,
+      outputSequence: 0,
+      status: 'idle'
+    }
+    const resubmitPromise = runtime.runResubmit(
+      1,
+      {
+        inputKind: 'launch',
+        composerReady: true,
+        acknowledgeWrite: true,
+        beforeWrite
+      },
+      {
+        baseline,
+        readActivity: () => baseline,
+        prompt: PROMPT,
+        heldBudgetMs: 12_000
+      }
+    )
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    const resubmits = await resubmitPromise
+
+    expect(resubmits).toBe(0)
+    expect(writes).toEqual([])
+    expect(acknowledged).toEqual([])
+  })
+
+  it('the plain retry Enter write runs synchronously after the final check with zero microtask yields', async () => {
+    vi.useFakeTimers()
+    const runtime = new ResubmitTestRuntime(null)
+    const order: string[] = []
+    const acknowledged: string[] = []
+    runtime.setPtyController({
+      write: (_ptyId, data) => {
+        order.push(data === AGENT_PROMPT_SUBMIT ? 'write-enter' : 'write-other')
+        return true
+      },
+      writeAcknowledged: (_ptyId, data) => {
+        acknowledged.push(data)
+        return WRITE_ACCEPTED
+      },
+      kill: vi.fn(),
+      getForegroundProcess: async () => null
+    })
+    runtime.setupAgentPty('codex')
+    runtime.screenModel = await codexComposerModel(PROMPT)
+
+    runtime.draftReads = [PROMPT, PROMPT, PROMPT]
+
+    const baseline: AgentPromptActivity = {
+      generation: 1,
+      permissionSequence: 0,
+      workingSequence: 0,
+      explicitWorkingStartedAt: null,
+      outputSequence: 0,
+      status: 'idle'
+    }
+    const resubmitPromise = runtime.runResubmit(
+      1,
+      {
+        // The startup-brief shape: withheld on dialog but never acknowledged, so the retry Enter
+        // rides the plain write path this test proves synchronous.
+        inputKind: 'orchestration',
+        withholdSubmitOnDialog: true,
+        recheckBeforeWrite: () => {
+          order.push('recheck')
+          // Any await between the final check and the write dispatch lets this microtask win.
+          void Promise.resolve().then(() => order.push('microtask-yield'))
+        }
+      },
+      {
+        baseline,
+        readActivity: () => baseline,
+        prompt: PROMPT,
+        heldBudgetMs: 12_000
+      }
+    )
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    const resubmits = await resubmitPromise
+
+    expect(resubmits).toBeGreaterThan(0)
+    // The plain path dispatched every retry Enter itself, never the acknowledged write.
+    expect(acknowledged).toEqual([])
+    expect(order.filter((entry) => entry === 'write-enter')).toHaveLength(resubmits)
+    // The first Enter dispatch beat the microtask the final synchronous check queued: zero
+    // microtask yields between recheckBeforeWrite and the write. Old behavior awaited the
+    // async settlement helper even for null settlements and yielded here first.
+    expect(order.slice(0, 3)).toEqual(['recheck', 'write-enter', 'microtask-yield'])
   })
 
   it('creates renderGate after Windows Antigravity prompt-file offload using the rewritten short pointer', async () => {

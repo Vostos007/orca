@@ -66,9 +66,9 @@ export abstract class OrcaRuntimeWithHeldPromptRetryEnterGate extends OrcaRuntim
     } else {
       const state = this.readWholeScreenModel(ptyId)
       if (state === null) {
-        // No synchronous grid exists: the pre-hook read verified the draft, and the plain-Enter
-        // path skips the same missing model.
-        return true
+        // No synchronous grid exists, so what Enter would reach is unknown: a model that vanished
+        // under the hook's await (e.g. a data-gap clear) must not read as dialog-free. Fail closed.
+        return false
       }
       if (
         state.unrepaintedReflowGrid !== undefined ||

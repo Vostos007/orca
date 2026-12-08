@@ -245,12 +245,15 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
         held.assertWritable?.()
         options.recheckBeforeWrite?.()
         // A fenced send's retry Enter clears the same acknowledged-write fence as its first Enter;
-        // a refusal or unverifiable settlement stops the retries instead of a blind write.
-        const settlement = await this.settleAcknowledgedAgentPromptInput(
-          ptyId,
-          AGENT_PROMPT_SUBMIT,
-          options
-        )
+        // a refusal or unverifiable settlement stops the retries instead of a blind write. The
+        // plain path must not await the async settlement helper at all: even a null-settling await
+        // yields a microtask after the last synchronous check, letting state go stale before the
+        // write lands, so only a send that actually settles acknowledged may await here.
+        // withholdSubmitOnDialog without acknowledgeWrite (the startup-brief shape) rides plain.
+        const settlement =
+          options.acknowledgeWrite === true || options.expectedBinding !== undefined
+            ? await this.settleAcknowledgedAgentPromptInput(ptyId, AGENT_PROMPT_SUBMIT, options)
+            : null
         if (settlement === null) {
           if (!this.ptyController?.write(ptyId, AGENT_PROMPT_SUBMIT, options.inputKind)) {
             return resubmits

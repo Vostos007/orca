@@ -315,6 +315,9 @@ export type RpcResponseError = {
   id: string
   ok: false
   error: string
+  /** Structured refusal code for errors the daemon proves before dispatching any byte; every other
+   *  error stays codeless so clients fail it closed instead of matching the message text. */
+  errorCode?: string
   terminalStartFailure?: TerminalStartFailure
 }
 

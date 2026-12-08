@@ -116,4 +116,24 @@ describe.skipIf(process.platform === 'win32')('malformed client frames (#17841)'
       await expectDaemonStillServing()
     }
   )
+
+  it('attaches the structured refusal code from a pre-write write_fenced refusal', async () => {
+    // The daemon refuses a stale incarnation before any byte is dispatched; the structured
+    // errorCode must survive the wire onto the rejected client Error.code, because that code is
+    // the only refusal proof isProvenPreWriteRefusal trusts.
+    const refusal: unknown = await client!
+      .request('write_fenced', {
+        sessionId: 'survivor',
+        data: 'x',
+        expectedIncarnationId: 'incarnation-that-never-was'
+      })
+      .then(
+        () => new Error('write_fenced unexpectedly succeeded'),
+        (error: unknown) => error
+      )
+    expect(refusal).toBeInstanceOf(Error)
+    expect((refusal as { code?: unknown }).code).toBe('terminal_handle_stale')
+    expect((refusal as Error).message).toBe('terminal_handle_stale')
+    await expectDaemonStillServing()
+  })
 })

@@ -53,9 +53,10 @@ it('asks the daemon to acknowledge an incarnation-fenced write before it counts 
   expect(requests[1]).toEqual({ type: 'write', payload: { sessionId: 's1', data: 'x' } })
 })
 
-it('an older daemon rejecting write_fenced reads as a proven refusal with zero bytes written', async () => {
-  // A surviving older v73 daemon knows no write_fenced; it rejects the unknown method instead of
-  // silently ignoring an unknown payload field on plain write.
+it('an older daemon rejecting write_fenced without a structured code fails closed as unverifiable', async () => {
+  // A surviving older v73 daemon knows no write_fenced; it rejects the unknown method without an
+  // errorCode, and message text alone proves nothing: the send fails closed as unverifiable so a
+  // replay can never double-paste behind a cleared ambiguous_at.
   const requests: { type: string; payload: WriteRequestPayload }[] = []
   const adapter = new DaemonPtyAdapter({ socketPath: '/nonexistent', tokenPath: '/nonexistent' })
   Object.assign(adapter, {
@@ -72,7 +73,11 @@ it('an older daemon rejecting write_fenced reads as a proven refusal with zero b
   const settlement = await adapter.writeAcknowledged('s1', 'protected text', {
     expectedIncarnationId: 'inc-1'
   })
-  expect(settlement).toEqual({ outcome: 'refused', reason: 'provider_refused_write' })
+  expect(settlement).toEqual({
+    outcome: 'unverifiable',
+    reason: 'endpoint_write_threw',
+    bytesHandedToTransport: true
+  })
   // No fallback to the fence-less write happened: zero bytes reached the PTY.
   expect(requests).toEqual([
     {
@@ -82,11 +87,24 @@ it('an older daemon rejecting write_fenced reads as a proven refusal with zero b
   ])
 })
 
-it('reports a daemon refusal as a proven refused settlement, and a lost transport as unverifiable', async () => {
-  const refused = acknowledgedAdapter(new Error('terminal_handle_stale'))
+it('reports a structured refusal code as a proven refusal; message-only text and lost transports stay unverifiable', async () => {
+  // (a) The structured Error.code the RPC client attaches from the response's errorCode is the
+  // only refusal proof: it alone may clear a durable mailbox fence.
+  const refused = acknowledgedAdapter(
+    Object.assign(new Error('terminal_handle_stale'), { code: 'terminal_handle_stale' })
+  )
   expect(
     await refused.adapter.writeAcknowledged('s1', 'x', { expectedIncarnationId: 'inc-1' })
   ).toEqual({ outcome: 'refused', reason: 'provider_refused_write' })
+
+  // (b) The same message without a structured code proves nothing: an older daemon or any
+  // post-write failure must fail closed as unverifiable, never a refusal.
+  const messageOnly = acknowledgedAdapter(new Error('terminal_handle_stale'))
+  expect(await messageOnly.adapter.writeAcknowledged('s1', 'x')).toEqual({
+    outcome: 'unverifiable',
+    reason: 'endpoint_write_threw',
+    bytesHandedToTransport: true
+  })
 
   const lost = acknowledgedAdapter(new DaemonConnectionLostError('Not connected'))
   const settlement = await lost.adapter.writeAcknowledged('s1', 'x')
@@ -111,8 +129,11 @@ it('a daemon error that may follow a partial write stays unverifiable, never a r
     bytesHandedToTransport: true
   })
 
-  // The pre-write refusals stay proven: a vanished session wrote no byte.
-  const sessionGone = acknowledgedAdapter(new SessionNotFoundError('s1'))
+  // The pre-write refusals stay proven: a vanished session wrote no byte, and the daemon now
+  // proves it through the structured session_not_found code instead of the message text.
+  const sessionGone = acknowledgedAdapter(
+    Object.assign(new SessionNotFoundError('s1'), { code: 'session_not_found' })
+  )
   expect(await sessionGone.adapter.writeAcknowledged('s1', 'x')).toEqual({
     outcome: 'refused',
     reason: 'provider_refused_write'
