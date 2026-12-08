@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { OrcaRuntimeService } from '../orca-runtime'
 import {
+  clearFencedDispatchMailAmbiguous,
   fencedDispatchRecipientKey,
   getFencedDispatchMailReplay,
   isFencedDispatchMailAmbiguous,
@@ -83,9 +84,20 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
         withholdSubmitOnDialog: true,
         // Bytes may already have landed when the send fails: mark the attempt ambiguous before the throw.
         onDeliveryUncertain: () => markFencedDispatchMailAmbiguous(db, messageId),
+        // Write-ahead: the attempt is ambiguous before the first byte can leave, so a crash after
+        // the dispatch never leaves it unmarked; only a proven zero-byte refusal clears it again.
+        onBeforeFirstWrite: () => markFencedDispatchMailAmbiguous(db, messageId),
+        onFirstWriteRefused: () => clearFencedDispatchMailAmbiguous(db, messageId),
         beforeWrite: async () => {
           // Admission first: the recipient cannot change under the await this check performs.
           await checkAdmission()
+          const current = currentRecipient(db, receipt)
+          if (!current || fencedDispatchRecipientKey(current) !== boundKey) {
+            throw new Error('HW-run protected message target changed.')
+          }
+        },
+        // Synchronous recipient recheck with zero awaits left before the write dispatch.
+        recheckBeforeWrite: () => {
           const current = currentRecipient(db, receipt)
           if (!current || fencedDispatchRecipientKey(current) !== boundKey) {
             throw new Error('HW-run protected message target changed.')
@@ -124,8 +136,9 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
     return attempt
   }
 
-  /** An offered mail replays its commit; an ambiguous one fails closed; an unoffered, unambiguous
-   *  one retries delivery instead of a stale queued receipt. */
+  /** An ambiguous mail always fails closed, even one that also carries offered_at; an offered
+   *  one replays its commit; an unoffered, unambiguous one retries delivery instead of a stale
+   *  queued receipt. */
   async function ensureOffered(
     db: OrchestrationDb,
     receipt: HwRunReceipt,
@@ -134,12 +147,12 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
     boundKey: string,
     checkAdmission: () => Promise<void>
   ): Promise<void> {
-    if (isFencedDispatchMailOffered(db, messageId)) {
-      return
-    }
     if (isFencedDispatchMailAmbiguous(db, messageId)) {
       // Bytes may already sit in the composer; replaying would double-paste or Enter foreign text.
       throw new Error('HW-run protected message delivery is uncertain; refusing replay.')
+    }
+    if (isFencedDispatchMailOffered(db, messageId)) {
+      return
     }
     await deliverOnce(db, receipt, messageId, body, boundKey, checkAdmission)
   }

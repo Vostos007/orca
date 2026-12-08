@@ -105,6 +105,10 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
     let dialogBeforeBody = false
     // A transport lost mid-write: the runtime marks the delivery uncertain, then fails.
     let loseWriteSettlement = false
+    // Receipt construction dies after body and Enter landed: only the write-ahead mark survives.
+    let staleReceipt = false
+    // The resubmit Enter's settlement is unverifiable: the runtime fails closed with uncertainty.
+    let unverifiableResubmit = false
     let pastedBodies = 0
     let admitted = true
     let pauseAdmissionWhileQueued = false
@@ -137,15 +141,28 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
           throw new Error('agent_prompt_blocked')
         }
         await options.beforeWrite?.(authority.ptyId)
+        // The runtime contract under test: the write-ahead mark lands right before the first body write.
+        options.onBeforeFirstWrite?.()
         if (loseWriteSettlement) {
           // The uncertainty hook fires before the failure surfaces, so the DB is marked first.
           options.onDeliveryUncertain?.()
           throw new Error('terminal_not_writable')
         }
         if (sendError) {
+          // A proven zero-byte refusal clears the write-ahead mark before the failure surfaces.
+          options.onFirstWriteRefused?.()
           throw sendError
         }
         pastedBodies += 1
+        if (unverifiableResubmit) {
+          // The resubmit Enter could not be proven: no clean receipt leaves the send.
+          options.onDeliveryUncertain?.()
+          throw new Error('terminal delivery is uncertain')
+        }
+        if (staleReceipt) {
+          // Receipt construction dies after both writes landed; no catch ran to re-mark.
+          throw new Error('terminal_handle_stale')
+        }
         return reply(handle, options.requestId ?? 'req')
       }
     )
@@ -208,6 +225,10 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
       showDialog: () => (dialogBeforeBody = true),
       clearDialog: () => (dialogBeforeBody = false),
       loseWriteSettlement: () => (loseWriteSettlement = true),
+      crashReceiptConstruction: () => (staleReceipt = true),
+      unverifiableResubmitEnter: () => (unverifiableResubmit = true),
+      forceAmbiguous: () =>
+        db.db.prepare("UPDATE fenced_dispatch_mail SET ambiguous_at = datetime('now')").run(),
       goStaleMidSend: () => (simulateStaleBinding = true),
       fenceTargetChanges: () => (refuseBeforeWrite = true),
       pauseAdmissionWhileQueued: () => (pauseAdmissionWhileQueued = true),
@@ -334,6 +355,66 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
       // An unverifiable write may have partially landed: replaying would double-paste.
       await expect(ctx.send()).rejects.toThrow('uncertain; refusing replay')
       expect(ctx.pastedBodies()).toBe(0)
+      expect(ctx.prompts).toHaveLength(1)
+    } finally {
+      ctx.db.close()
+    }
+  })
+
+  it('keeps the write-ahead ambiguity mark when receipt construction crashes after the writes', async () => {
+    const ctx = setup()
+    try {
+      ctx.crashReceiptConstruction()
+      await expect(ctx.send()).rejects.toThrow('terminal_handle_stale')
+      // Body and Enter landed; the crash between the write and the saved result must keep the mark.
+      expect(ctx.pastedBodies()).toBe(1)
+      expect(ctx.ambiguous()).toEqual(expect.any(String))
+      expect(ctx.offered()).toBeNull()
+      expect(ctx.mailCount()).toBe(1)
+
+      // The exact replay fails closed instead of double-pasting.
+      await expect(ctx.send()).rejects.toThrow('delivery is uncertain')
+      expect(ctx.pastedBodies()).toBe(1)
+      expect(ctx.prompts).toHaveLength(1)
+      expect(ctx.offered()).toBeNull()
+    } finally {
+      ctx.db.close()
+    }
+  })
+
+  it('refuses the delivery when a resubmit Enter is unverifiable, and replay fails closed', async () => {
+    const ctx = setup()
+    try {
+      ctx.unverifiableResubmitEnter()
+      await expect(ctx.send()).rejects.toThrow('delivery is uncertain')
+      // The first Enter landed, but the unprovable resubmit must not leave a clean receipt.
+      expect(ctx.pastedBodies()).toBe(1)
+      expect(ctx.ambiguous()).toEqual(expect.any(String))
+      expect(ctx.offered()).toBeNull()
+      expect(ctx.mailCount()).toBe(1)
+
+      // The call threw instead of marking offered_at; the replay sees the ambiguous row first.
+      await expect(ctx.send()).rejects.toThrow('delivery is uncertain')
+      expect(ctx.pastedBodies()).toBe(1)
+      expect(ctx.prompts).toHaveLength(1)
+      expect(ctx.offered()).toBeNull()
+    } finally {
+      ctx.db.close()
+    }
+  })
+
+  it('fails closed on replay for a row carrying both offered_at and ambiguous_at', async () => {
+    const ctx = setup()
+    try {
+      await ctx.send()
+      expect(ctx.offered()).toEqual(expect.any(String))
+      expect(ctx.ambiguous()).toBeNull()
+
+      // The historical bug state: an unverifiable resubmit set ambiguous_at after offered_at.
+      ctx.forceAmbiguous()
+      await expect(ctx.send()).rejects.toThrow('delivery is uncertain')
+      // The ambiguous column wins over offered_at: no second paste, no blind Enter.
+      expect(ctx.pastedBodies()).toBe(1)
       expect(ctx.prompts).toHaveLength(1)
     } finally {
       ctx.db.close()

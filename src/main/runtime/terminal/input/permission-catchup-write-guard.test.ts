@@ -312,7 +312,9 @@ describe('permission catch-up re-checks writability and submit holds before PTY 
         requestId: 'req-retry-stop',
         beforeWrite: () => {
           beforeWriteCalls += 1
-          if (beforeWriteCalls === 3) {
+          if (beforeWriteCalls === 2) {
+            // Arm on the pre-Enter hook: the reads that follow are the resubmit's holdsPrompt()
+            // screen reads, which now run before the retry's beforeWrite (the last await before Enter).
             interceptNextWaitScreenRead(ctx.internals, () => {
               hitRetryRead = true
               ctx.runtime.markPtyStopRequested('pty-agy')
@@ -320,7 +322,7 @@ describe('permission catch-up re-checks writability and submit holds before PTY 
           }
         }
       })
-      expect(beforeWriteCalls).toBe(3)
+      expect(beforeWriteCalls).toBe(2)
       expect(hitRetryRead).toBe(true)
       expect(ctx.writes.filter((chunk) => chunk === '\r')).toHaveLength(1)
       expect(sent.accepted).toBe(true)

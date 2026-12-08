@@ -8,7 +8,7 @@ import type {
   RuntimeAgentPromptWriteOptions
 } from './agent-prompt-write-options'
 import { assertAgentPromptRequestActive, waitForAgentPromptPromise } from './agent-prompt-signals'
-import { OrcaRuntimeWithAgentPromptSubmitDelay } from './terminal-agent-prompt-submit-delay'
+import { OrcaRuntimeWithAgentPromptSettlement } from './terminal-agent-prompt-settlement'
 import { detectTerminalWaitBlockedReason } from '../wait/terminal-wait-detection'
 import { isHeadlessScreenLagging } from '../wait/blocked-tail-screen-clear'
 import {
@@ -35,30 +35,36 @@ function readSubmitHoldOnScreen(
 }
 
 /** Checks a prompt write runs before it types or submits. */
-export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeWithAgentPromptSubmitDelay {
+export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeWithAgentPromptSettlement {
   /** Fenced or acknowledged prompts prove each write reached the live PTY before it counts as
    *  delivered; a refusal (including a daemon-side incarnation mismatch) throws instead of a
-   *  silent lost write. */
+   *  silent lost write. `onRefused` fires only for a proven zero-byte refusal, before the throw. */
   protected async writeAgentPromptInput(
     ptyId: string,
     data: string,
     options: RuntimeAgentPromptWriteOptions,
-    failure: string
+    failure: string,
+    onRefused?: () => void
   ): Promise<void> {
     const settlement = await this.settleAcknowledgedAgentPromptInput(ptyId, data, options)
     if (settlement !== null) {
       if (settlement.outcome !== 'accepted') {
+        if (settlement.outcome === 'refused') {
+          onRefused?.()
+        }
         throw new Error(failure)
       }
       return
     }
     if (!this.ptyController?.write(ptyId, data, options.inputKind)) {
+      onRefused?.()
       throw new Error(failure)
     }
   }
 
   /** A dialog already open would swallow the paste or answer it with Enter; a fenced, withheld
-   *  send refuses with zero bytes instead, leaving a clean retry once the dialog clears. */
+   *  send refuses with zero bytes instead, leaving a clean retry once the dialog clears. A screen
+   *  that stays unreadable fails closed the same way: an unknown state is not "no dialog". */
   protected async assertNoBlockingDialogBeforePromptWrite(
     handle: string,
     ptyId: string,
@@ -68,7 +74,7 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
     if (options.withholdSubmitOnDialog !== true || options.acknowledgeWrite !== true) {
       return
     }
-    const hold = await this.readAgentPromptSubmitHold(handle, ptyId, permissionBaseline, [])
+    const hold = await this.readAgentPromptSubmitHold(handle, ptyId, permissionBaseline, [], true)
     if (hold) {
       throw new Error('agent_prompt_blocked')
     }
@@ -251,12 +257,15 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
   }
 
   /** What an Enter after the paste would answer instead of submitting it, on the caught-up screen:
-   *  a dialog or a permission prompt; null when neither, or the screen can't be read in time. */
+   *  a dialog or a permission prompt; null when neither, or the screen can't be read in time.
+   *  `failClosedOnUnreadable` treats an unreadable screen as a hold, for callers that must not
+   *  paste at all while the screen state is unknown. */
   protected async readAgentPromptSubmitHold(
     handle: string,
     ptyId: string,
     permissionBaseline: AgentPromptActivity,
-    briefDrafts: readonly string[]
+    briefDrafts: readonly string[],
+    failClosedOnUnreadable = false
   ): Promise<RuntimeTerminalPromptSubmitHold | null> {
     let screen = await this.readCurrentTerminalWaitScreen(ptyId)
     // Null means output arrived during the read, perhaps the dialog itself: read it again.
@@ -264,8 +273,11 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
       screen = await this.readCurrentTerminalWaitScreen(ptyId)
     }
     return (
-      (screen ? readSubmitHoldOnScreen(screen, briefDrafts) : null) ??
-      this.readAgentPromptPermissionHold(handle, ptyId, permissionBaseline)
+      (screen
+        ? readSubmitHoldOnScreen(screen, briefDrafts)
+        : failClosedOnUnreadable
+          ? 'agent-interactive-prompt'
+          : null) ?? this.readAgentPromptPermissionHold(handle, ptyId, permissionBaseline)
     )
   }
 

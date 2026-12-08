@@ -15,7 +15,7 @@ export function markFencedDispatchMailHandedToTerminal(
 ): void {
   db.db
     .prepare(
-      "UPDATE fenced_dispatch_mail SET offered_at = datetime('now') WHERE message_id = ? AND offered_at IS NULL"
+      "UPDATE fenced_dispatch_mail SET offered_at = datetime('now'), ambiguous_at = NULL WHERE message_id = ? AND offered_at IS NULL"
     )
     .run(messageId)
 }
@@ -28,6 +28,15 @@ export function markFencedDispatchMailAmbiguous(db: OrchestrationDb, messageId: 
     .prepare(
       "UPDATE fenced_dispatch_mail SET ambiguous_at = datetime('now') WHERE message_id = ? AND ambiguous_at IS NULL"
     )
+    .run(messageId)
+}
+
+/** A proven zero-byte refusal of the first body write erases the write-ahead ambiguity mark,
+ *  restoring the clean retry of a send that never landed a byte. */
+export function clearFencedDispatchMailAmbiguous(db: OrchestrationDb, messageId: string): void {
+  ensureFencedDispatchMail(db)
+  db.db
+    .prepare('UPDATE fenced_dispatch_mail SET ambiguous_at = NULL WHERE message_id = ?')
     .run(messageId)
 }
 
@@ -89,6 +98,17 @@ function ensureFencedDispatchMail(db: OrchestrationDb): void {
       .get()
   ) {
     db.db.exec('ALTER TABLE fenced_dispatch_mail ADD COLUMN ambiguous_at TEXT')
+  }
+  // Rows pasted under the legacy schema but never offered became ambiguous the moment this
+  // column existed: backfill so their replay fails closed instead of double-pasting.
+  if (
+    db.db
+      .prepare("SELECT 1 FROM pragma_table_info('fenced_dispatch_mail') WHERE name = 'pasted_at'")
+      .get()
+  ) {
+    db.db.exec(
+      'UPDATE fenced_dispatch_mail SET ambiguous_at = pasted_at WHERE pasted_at IS NOT NULL AND offered_at IS NULL AND ambiguous_at IS NULL'
+    )
   }
 }
 

@@ -6,7 +6,6 @@ import {
 import { assertTerminalInputAdmitted } from './terminal-input-admission'
 import type { RuntimeAgentPromptWriteOptions } from './agent-prompt-write-options'
 import type {
-  RuntimeTerminalPromptDelivery,
   RuntimeTerminalPromptSubmit,
   RuntimeTerminalPromptSubmitHold
 } from '../../../../shared/terminal/runtime/runtime-terminal-send-contract'
@@ -17,15 +16,13 @@ import {
   getAgentPromptHeldSubmitBudgetMs
 } from '../../../../shared/agent-launch/startup/agent-prompt-injection'
 
-import {
-  type AgentPromptActivity,
-  type AgentPromptWaitTextCache,
-  buildAcceptedAgentPromptDelivery,
-  resolveAgentPromptEffectTimeoutMs,
-  verifyAgentPromptSubmission
+import type {
+  AgentPromptActivity,
+  AgentPromptWaitTextCache
 } from './agent-prompt-submission-verification'
 import { OrcaRuntimeWithAgentPromptWriteGuards } from './terminal-agent-prompt-guards'
 import type { OrcaRuntimeWithCreateAgentPromptRenderGate } from './terminal-agent-prompt-render'
+import type { AgentPromptWriteResult } from './terminal-agent-prompt-settlement'
 import {
   prepareWindowsAntigravityPromptWrite,
   type ResolvedTerminalAgentPromptWrite
@@ -42,7 +39,7 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
     generation: number,
     pastePayload: string,
     options: RuntimeAgentPromptWriteOptions
-  ): Promise<{ submits: number; bytesWritten: number; prompt?: RuntimeTerminalPromptDelivery }> {
+  ): Promise<AgentPromptWriteResult> {
     const observationSignal = agentPromptObservationSignal(options)
     assertAgentPromptRequestActive(observationSignal)
     this.assertAgentPromptGeneration(ptyId, generation)
@@ -88,224 +85,209 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
     let renderGate: ReturnType<
       OrcaRuntimeWithCreateAgentPromptRenderGate['createAgentPromptRenderGate']
     > = null
+    // Write-ahead and uncertainty tracking: the first body write is durably ambiguous before it
+    // is dispatched, and any settlement that cannot be proven keeps the send from reporting a
+    // clean receipt behind the first Enter.
+    let firstWriteDispatched = false
+    let firstWriteProvenRefused = false
+    let deliveryUncertain = false
+    const acknowledged: RuntimeAgentPromptWriteOptions = {
+      ...options,
+      onDeliveryUncertain: options.onDeliveryUncertain
+        ? () => {
+            deliveryUncertain = true
+            options.onDeliveryUncertain?.()
+          }
+        : undefined
+    }
     try {
-      assertWritable(admissionSignal)
-      const prepCatchUp = permission.checkSafe()
-      if (prepCatchUp) {
-        await prepCatchUp
+      try {
         assertWritable(admissionSignal)
-        permission.assertSafe()
-      }
-      activeWrite = await waitForAgentPromptPromise(
-        prepareWindowsAntigravityPromptWrite({
-          platform: writeHostPlatform,
-          pty: this.ptysById.get(ptyId),
-          pastePayload,
-          prompt: options.promptForSchedule,
-          inputKind: options.inputKind,
-          signal: admissionSignal
-        }),
-        admissionSignal
-      )
-      stagedFilePath = activeWrite.filePath
-      assertWritable(admissionSignal)
-      const pasteCatchUp = permission.checkSafe()
-      if (pasteCatchUp) {
-        await pasteCatchUp
-        assertWritable(admissionSignal)
-        permission.assertSafe()
-      }
-      // Build renderGate after prompt rewrite so it waits on the actual written bytes and prompt text.
-      // A ready Claude composer never settles this gate, adding its full 8s cap; desktop paste submits in about 2s.
-      renderGate = options.composerReady
-        ? null
-        : this.createAgentPromptRenderGate(ptyId, activeWrite.pasteIngestMs, activeWrite.prompt)
-      // Claude can lose the start of a large bracketed paste split across writes; send the whole frame together.
-      renderGate?.arm()
-      const initialWrite = submitWithPaste
-        ? activeWrite.pastePayload + AGENT_PROMPT_SUBMIT
-        : activeWrite.pastePayload
-      await this.assertNoBlockingDialogBeforePromptWrite(handle, ptyId, permissionBaseline, options)
-      // Admission and recipients are rechecked after every async preparation, immediately before the paste.
-      await beforeWrite(admissionSignal)
-      // The caller's hook may await: a permission arriving inside it is re-judged before any byte lands.
-      const hookCatchUp = permission.checkSafe()
-      if (hookCatchUp) {
-        await hookCatchUp
-        assertWritable(admissionSignal)
-        permission.assertSafe()
-      }
-      assertTerminalInputAdmitted(this, ptyId, options.inputSource)
-      await this.writeAgentPromptInput(ptyId, initialWrite, options, 'terminal_not_writable')
-      pastedAt = Date.now()
-      this.windowsAntigravityPromptFiles.track(ptyId, stagedFilePath)
-      if (submitWithPaste) {
-        enteredAt = pastedAt
-        options.onSubmitWritten?.()
-      }
-      let checkSubmitHoldNow:
-        | ((current: AgentPromptActivity) => RuntimeTerminalPromptSubmitHold | null)
-        | null = null
-      if (!submitWithPaste) {
-        // Once paste is accepted, only host cancellation can suppress its first Enter.
-        renderWait = await this.waitAgentPromptSubmitDelay(
-          ptyId,
-          options,
-          activeWrite,
-          writeHostPlatform,
-          renderGate,
-          deliverySignal
+        const prepCatchUp = permission.checkSafe()
+        if (prepCatchUp) {
+          await prepCatchUp
+          assertWritable(admissionSignal)
+          permission.assertSafe()
+        }
+        activeWrite = await waitForAgentPromptPromise(
+          prepareWindowsAntigravityPromptWrite({
+            platform: writeHostPlatform,
+            pty: this.ptysById.get(ptyId),
+            pastePayload,
+            prompt: options.promptForSchedule,
+            inputKind: options.inputKind,
+            signal: admissionSignal
+          }),
+          admissionSignal
         )
-        const submitGuard = await this.guardAgentPromptSubmit(
+        stagedFilePath = activeWrite.filePath
+        assertWritable(admissionSignal)
+        const pasteCatchUp = permission.checkSafe()
+        if (pasteCatchUp) {
+          await pasteCatchUp
+          assertWritable(admissionSignal)
+          permission.assertSafe()
+        }
+        // Build renderGate after prompt rewrite so it waits on the actual written bytes and prompt text.
+        // A ready Claude composer never settles this gate, adding its full 8s cap; desktop paste submits in about 2s.
+        renderGate = options.composerReady
+          ? null
+          : this.createAgentPromptRenderGate(ptyId, activeWrite.pasteIngestMs, activeWrite.prompt)
+        // Claude can lose the start of a large bracketed paste split across writes; send the whole frame together.
+        renderGate?.arm()
+        const initialWrite = submitWithPaste
+          ? activeWrite.pastePayload + AGENT_PROMPT_SUBMIT
+          : activeWrite.pastePayload
+        await this.assertNoBlockingDialogBeforePromptWrite(
           handle,
           ptyId,
-          { ...options, promptForSchedule: activeWrite.prompt },
-          { permissionBaseline, pastedAt, signal: deliverySignal }
+          permissionBaseline,
+          options
         )
-        withheldFor = submitGuard.held
-        checkSubmitHoldNow = submitGuard.checkNow
-      }
-      assertWritable(deliverySignal)
-      baseline = preSubmitBaseline ?? this.getAgentPromptActivity(handle, ptyId, waitTextCache)
-      // A withheld Enter leaves the pasted brief for the caller to report, not a failed send.
-      if (!submitWithPaste && !withheldFor) {
-        const submitCatchUp = permission.catchUpIfLagging(baseline, deliverySignal, waitTextCache)
-        if (submitCatchUp) {
-          await submitCatchUp
-          assertWritable(deliverySignal)
-          baseline = this.getAgentPromptActivity(handle, ptyId, waitTextCache)
+        // Async gates run before the caller's hook, so no yield opens between its checks and the paste.
+        const hookCatchUp = permission.checkSafe()
+        if (hookCatchUp) {
+          await hookCatchUp
+          assertWritable(admissionSignal)
+          permission.assertSafe()
         }
-        // Admission and recipients are rechecked after the last async gate, immediately before Enter.
-        await beforeWrite(deliverySignal).catch((error: unknown) => {
-          throw options.suffixFailureError ? new Error(options.suffixFailureError) : error
-        })
-        withheldFor = checkSubmitHoldNow?.(baseline) ?? null
-        if (!withheldFor) {
-          permission.assertSubmitSafe(baseline)
-          await this.writeAgentPromptInput(
-            ptyId,
-            AGENT_PROMPT_SUBMIT,
-            options,
-            options.suffixFailureError ?? 'terminal_not_writable'
-          )
-          enteredAt = Date.now()
+        assertTerminalInputAdmitted(this, ptyId, options.inputSource)
+        // The caller's hook is the last await: its admission and recipient checks judge the final state.
+        await beforeWrite(admissionSignal)
+        // Zero awaits from here to the write dispatch: PTY state, admission and recipients rechecked synchronously.
+        assertWritable(admissionSignal)
+        permission.assertSafe()
+        options.recheckBeforeWrite?.()
+        options.onBeforeFirstWrite?.()
+        firstWriteDispatched = true
+        await this.writeAgentPromptInput(
+          ptyId,
+          initialWrite,
+          acknowledged,
+          'terminal_not_writable',
+          () => {
+            firstWriteProvenRefused = true
+            options.onFirstWriteRefused?.()
+          }
+        )
+        pastedAt = Date.now()
+        this.windowsAntigravityPromptFiles.track(ptyId, stagedFilePath)
+        if (submitWithPaste) {
+          enteredAt = pastedAt
           options.onSubmitWritten?.()
         }
-      }
-    } catch (error) {
-      if (pastedAt !== 0) {
-        // Body bytes already reached the PTY: the failure leaves delivery uncertain, not cleanly refused.
-        options.onDeliveryUncertain?.()
-      }
-      if (stagedFilePath && (pastedAt === 0 || lifecycleSignal.aborted)) {
-        void this.windowsAntigravityPromptFiles.discardFile(stagedFilePath)
-      }
-      this.assertAgentPromptGeneration(ptyId, generation)
-      throw error
-    } finally {
-      renderGate?.dispose()
-    }
-    const submits = withheldFor
-      ? 0
-      : submitWithPaste
-        ? 1
-        : 1 +
-          (await this.resubmitHeldAgentPromptForSend(
+        let checkSubmitHoldNow:
+          | ((current: AgentPromptActivity) => RuntimeTerminalPromptSubmitHold | null)
+          | null = null
+        if (!submitWithPaste) {
+          // Once paste is accepted, only host cancellation can suppress its first Enter.
+          renderWait = await this.waitAgentPromptSubmitDelay(
             ptyId,
-            generation,
-            {
-              ...options,
-              signal: admissionSignal,
-              beforeWrite: () => beforeWrite(admissionSignal)
-            },
-            {
-              baseline,
-              readActivity: () => this.getAgentPromptActivity(handle, ptyId, waitTextCache),
-              assertWritable: () => assertWritable(admissionSignal),
-              prompt: activeWrite.prompt,
-              heldBudgetMs: getAgentPromptHeldSubmitBudgetMs(
-                writeHostPlatform,
-                this.getPtyAgent(ptyId),
-                activeWrite.pastePayload
-              )
-            }
-          ))
-    const bytesWritten = activeWrite.pasteByteLength + submits
-    const effectTimeoutMs = resolveAgentPromptEffectTimeoutMs(this.getPtyAgent(ptyId))
-    if (!options.acceptQueued || !options.requestId) {
-      await verifyAgentPromptSubmission({
-        baseline,
-        readActivity: () => this.getAgentPromptActivity(handle, ptyId, waitTextCache),
-        timeoutMs: effectTimeoutMs,
-        signal: observationSignal
-      })
-      const turnStarted = !withheldFor && baseline.status !== 'working'
-      this.windowsAntigravityPromptFiles.markTurnStarted(stagedFilePath, turnStarted)
-      return { submits, bytesWritten }
-    }
-    const binding = this.getTerminalPromptRequestBinding(handle)
-    const currentPty = this.ptysById.get(ptyId)
-    const { settlementAgent, inputAccepted } = buildAcceptedAgentPromptDelivery({
-      requestId: options.requestId,
-      foregroundAgent: currentPty?.foregroundAgent,
-      launchAgent: currentPty?.launchAgent,
-      processIncarnation: binding.processIncarnation,
-      generation,
-      baseline,
-      submit: withheldFor
-        ? { pastedAt, renderWait, withheldFor }
-        : { pastedAt, renderWait, enteredAt }
-    })
-    options.onInputAccepted?.({ handle, accepted: true, bytesWritten, prompt: inputAccepted })
-    // Without a lifecycle verifier, report accepted input; inability to prove submission must not fail Dispatch.
-    if (!settlementAgent || withheldFor) {
-      return { submits, bytesWritten, prompt: inputAccepted }
-    }
-    this.registerAgentPromptRequest(
-      ptyId,
-      generation,
-      options.requestId,
-      baseline.workingSequence,
-      baseline.explicitWorkingStartedAt
-    )
-    try {
-      await verifyAgentPromptSubmission({
-        baseline,
-        readActivity: () => this.getAgentPromptActivity(handle, ptyId, waitTextCache),
-        acceptTurnStart: (evidence) =>
-          this.acceptAgentPromptTurnStart(
+            options,
+            activeWrite,
+            writeHostPlatform,
+            renderGate,
+            deliverySignal
+          )
+          const submitGuard = await this.guardAgentPromptSubmit(
+            handle,
             ptyId,
-            generation,
-            options.requestId!,
-            baseline.workingSequence,
-            baseline.explicitWorkingStartedAt,
-            evidence
-          ),
-        allowOutputEvidence: false,
-        signal: observationSignal,
-        timeoutMs: options.observationTimeoutMs ?? effectTimeoutMs
-      })
-      this.forgetAgentPromptRequest(ptyId, generation, options.requestId)
-      this.windowsAntigravityPromptFiles.markTurnStarted(stagedFilePath)
-      return {
+            { ...options, promptForSchedule: activeWrite.prompt },
+            { permissionBaseline, pastedAt, signal: deliverySignal }
+          )
+          withheldFor = submitGuard.held
+          checkSubmitHoldNow = submitGuard.checkNow
+        }
+        assertWritable(deliverySignal)
+        baseline = preSubmitBaseline ?? this.getAgentPromptActivity(handle, ptyId, waitTextCache)
+        // A withheld Enter leaves the pasted brief for the caller to report, not a failed send.
+        if (!submitWithPaste && !withheldFor) {
+          const submitCatchUp = permission.catchUpIfLagging(baseline, deliverySignal, waitTextCache)
+          if (submitCatchUp) {
+            await submitCatchUp
+            assertWritable(deliverySignal)
+            baseline = this.getAgentPromptActivity(handle, ptyId, waitTextCache)
+          }
+          // Admission and recipients are rechecked after the last async gate, immediately before Enter.
+          await beforeWrite(deliverySignal).catch((error: unknown) => {
+            throw options.suffixFailureError ? new Error(options.suffixFailureError) : error
+          })
+          // A permission signal that arrived inside the async admission hook is re-judged on a
+          // fresh read before Enter: a stale baseline would let Enter answer the permission prompt.
+          const preEnterActivity = this.getAgentPromptActivity(handle, ptyId, waitTextCache)
+          withheldFor = checkSubmitHoldNow?.(preEnterActivity) ?? null
+          if (!withheldFor) {
+            permission.assertSubmitSafe(preEnterActivity)
+            await this.writeAgentPromptInput(
+              ptyId,
+              AGENT_PROMPT_SUBMIT,
+              acknowledged,
+              options.suffixFailureError ?? 'terminal_not_writable'
+            )
+            enteredAt = Date.now()
+            options.onSubmitWritten?.()
+          }
+        }
+      } catch (error) {
+        if (stagedFilePath && (pastedAt === 0 || lifecycleSignal.aborted)) {
+          void this.windowsAntigravityPromptFiles.discardFile(stagedFilePath)
+        }
+        this.assertAgentPromptGeneration(ptyId, generation)
+        throw error
+      } finally {
+        renderGate?.dispose()
+      }
+      const submits = withheldFor
+        ? 0
+        : submitWithPaste
+          ? 1
+          : 1 +
+            (await this.resubmitHeldAgentPromptForSend(
+              ptyId,
+              generation,
+              {
+                ...acknowledged,
+                signal: admissionSignal,
+                beforeWrite: () => beforeWrite(admissionSignal)
+              },
+              {
+                baseline,
+                readActivity: () => this.getAgentPromptActivity(handle, ptyId, waitTextCache),
+                assertWritable: () => assertWritable(admissionSignal),
+                prompt: activeWrite.prompt,
+                heldBudgetMs: getAgentPromptHeldSubmitBudgetMs(
+                  writeHostPlatform,
+                  this.getPtyAgent(ptyId),
+                  activeWrite.pastePayload
+                )
+              }
+            ))
+      // A resubmit Enter that could not be proven leaves the first Enter's receipt unprovable too:
+      // the send fails closed instead of reporting a clean delivery.
+      if (deliveryUncertain) {
+        throw new Error('terminal delivery is uncertain')
+      }
+      return await this.settleAgentPromptDelivery({
+        handle,
+        ptyId,
+        generation,
+        options,
+        observationSignal,
+        waitTextCache,
+        baseline,
+        withheldFor,
+        pastedAt,
+        enteredAt,
+        renderWait,
         submits,
-        bytesWritten,
-        prompt: {
-          ...inputAccepted,
-          stages: ['input_accepted', 'turn_started']
-        }
-      }
+        pasteByteLength: activeWrite.pasteByteLength,
+        stagedFilePath
+      })
     } catch (error) {
-      if (error instanceof Error && error.message === 'agent_prompt_stalled') {
-        return { submits, bytesWritten, prompt: inputAccepted }
-      }
-      if (error instanceof Error && error.message === 'agent_prompt_blocked') {
-        this.forgetAgentPromptRequest(ptyId, generation, options.requestId)
-        return {
-          submits,
-          bytesWritten,
-          prompt: { ...inputAccepted, observation: 'permission' }
-        }
+      // Any failure after the first write dispatch — including receipt building — keeps the
+      // attempt ambiguous, except a proven zero-byte refusal of the first body write.
+      if (firstWriteDispatched && !firstWriteProvenRefused) {
+        options.onDeliveryUncertain?.()
       }
       throw error
     }

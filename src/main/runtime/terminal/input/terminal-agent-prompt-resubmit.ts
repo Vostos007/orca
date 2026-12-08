@@ -215,8 +215,7 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
           continue
         }
         consecutiveGoneReads = 0
-        await options.beforeWrite?.(ptyId)
-        // Recheck after yielding: read the screen before the synchronous deadline/turn checks to avoid stale writes.
+        // Screen reads precede the caller's hook: the re-read judges a fresh grid after the main read's own yield.
         if (!blind) {
           if (!(await holdsPrompt())) {
             if (readsDshDraft || openCode || agent === 'pi' || ++consecutiveGoneReads >= 2) {
@@ -235,7 +234,11 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
         if (await agentPromptSettledWithin(held, 0, options.signal)) {
           return resubmits
         }
+        // The caller's admission hook is the LAST await: no yield opens between its checks and Enter.
+        await options.beforeWrite?.(ptyId)
+        // Zero awaits from here to the write dispatch: state and recipients rechecked synchronously.
         held.assertWritable?.()
+        options.recheckBeforeWrite?.()
         // A fenced send's retry Enter clears the same acknowledged-write fence as its first Enter;
         // a refusal or unverifiable settlement stops the retries instead of a blind write.
         const settlement = await this.settleAcknowledgedAgentPromptInput(

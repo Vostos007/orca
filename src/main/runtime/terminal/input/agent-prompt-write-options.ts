@@ -31,6 +31,15 @@ export type RuntimeAgentPromptWriteOptions = Omit<
   /** Fires right before this send throws with bytes already written or delivery otherwise unprovable,
    *  so the caller can persist the ambiguous state before the failure surfaces. */
   onDeliveryUncertain?: () => void
+  /** Synchronous recipient recheck run with zero awaits left before the write dispatch, after every
+   *  async gate (including `beforeWrite`) has settled; throws to refuse the write. */
+  recheckBeforeWrite?: () => void
+  /** Fires synchronously immediately before the first body write is dispatched, after all pre-write
+   *  checks passed, so a crash after the dispatch leaves a durably recorded ambiguous attempt. */
+  onBeforeFirstWrite?: () => void
+  /** Fires only when the first body write is proven refused with zero bytes written, so the caller
+   *  can clear the write-ahead ambiguity mark; accepted or unverifiable writes never fire it. */
+  onFirstWriteRefused?: () => void
   /** Leave the paste unsent when a dialog shows after it, rather than answer the dialog with Enter. */
   withholdSubmitOnDialog?: boolean
   /** Run on accepted Enter write, including OMP paste framing; later abort cannot undo submitted text. */
