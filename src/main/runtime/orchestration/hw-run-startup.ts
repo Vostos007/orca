@@ -1,6 +1,11 @@
 import { createPublicKey } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { lstat, readFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import type { OrcaRuntimeService } from '../orca-runtime'
+import {
+  administratorPathViolation,
+  administratorStatViolation
+} from './hw-run-administrator-policy'
 import { createHwRunStorage } from './hw-run-storage-client'
 import { createHwRunLauncher } from './hw-run-launch'
 import { startInheritedHwRunRuntimeSocket } from './hw-run-runtime-socket'
@@ -64,6 +69,8 @@ export async function startConfiguredHwRunRuntime(
   }
   let storage: ReturnType<typeof createHwRunStorage> | undefined
   try {
+    // The signing key is a trust root: only an administrator-controlled file may name it.
+    await requireAdministratorControlledKey(config.publicKeyPath)
     const publicKey = createPublicKey(await readFile(config.publicKeyPath))
     const worker = createHwRunStorage(config)
     storage = worker
@@ -95,5 +102,22 @@ export async function startConfiguredHwRunRuntime(
       console.error('[hw-run] Storage worker did not retire.', closeError)
     })
     console.error('[hw-run] Signed HW-run socket did not start; HW-run jobs disabled.', error)
+  }
+}
+
+/** Same rules the storage worker enforces for its policy database, walked without blocking the loop. */
+async function requireAdministratorControlledKey(path: string): Promise<void> {
+  const pathViolation = administratorPathViolation(path)
+  if (pathViolation) {
+    throw new Error(pathViolation)
+  }
+  for (let current = path; ; current = dirname(current)) {
+    const violation = administratorStatViolation(await lstat(current), current === path)
+    if (violation) {
+      throw new Error(violation)
+    }
+    if (dirname(current) === current) {
+      break
+    }
   }
 }

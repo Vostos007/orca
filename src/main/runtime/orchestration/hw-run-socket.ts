@@ -4,6 +4,8 @@ import { z } from 'zod'
 import type { createHwRunAdmission } from './hw-run-admission'
 
 const MAX_FRAME = 24 * 1024
+/** A client that never closes after its reply must not occupy a connection slot indefinitely. */
+const CLOSE_TIMEOUT_MS = 5_000
 const boundedText = (limit: number) =>
   z
     .string()
@@ -104,6 +106,12 @@ export function createHwRunSocket(options: {
     socket.once('close', () => clearTimeout(deadline))
     socket.on('error', () => socket.destroy())
     socket.write(`${JSON.stringify({ challenge: challenge.toString('base64url') })}\n`)
+    const endWithDrain = (reply: string) => {
+      socket.end(`${reply}\n`)
+      const closeTimeout = setTimeout(() => socket.destroy(), CLOSE_TIMEOUT_MS)
+      closeTimeout.unref?.()
+      socket.once('close', () => clearTimeout(closeTimeout))
+    }
     socket.on('data', (chunk: Buffer) => {
       if (buffer.length + chunk.length > MAX_FRAME) {
         socket.destroy()
@@ -123,10 +131,10 @@ export function createHwRunSocket(options: {
       clearTimeout(deadline)
       const request = dispatch(challenge, buffer.subarray(0, newline)).then(
         (reply) => {
-          socket.end(`${JSON.stringify(reply ?? { ok: false })}\n`)
+          endWithDrain(`${JSON.stringify(reply ?? { ok: false })}`)
         },
         () => {
-          socket.end('{"ok":false}\n')
+          endWithDrain('{"ok":false}')
         }
       )
       pending.add(request)

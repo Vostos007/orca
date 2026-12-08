@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { open, readFile, unlink } from 'node:fs/promises'
+import { open, readFile, rename, unlink } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { runProcess } from '@orca/process-host'
 import { z } from 'zod'
@@ -119,7 +119,10 @@ export class HwWorkCoordinatedUpdate {
         throw new Error(`Finish the interrupted HW-work update to ${pending.version} first`)
       }
       if (actual.prepared && actual.activeVersion === pending.serverFrom) {
-        if (pending.version !== version || pending.desktopFrom !== fromVersion) {
+        if (
+          pending.version !== version ||
+          (pending.desktopFrom !== fromVersion && fromVersion !== version)
+        ) {
           throw new Error(`Finish the prepared HW-work update to ${pending.version} first`)
         }
         await this.activateAndVerify(pending)
@@ -228,12 +231,20 @@ export class HwWorkCoordinatedUpdate {
   }
 
   private async recordAttempt(attempt: Journal): Promise<void> {
-    const file = await open(this.journalPath, 'wx', 0o600)
+    // Why: a crash mid-write must not leave a half-written journal that blocks every restart.
+    const temporary = `${this.journalPath}.${randomUUID()}.tmp`
     try {
-      await file.writeFile(JSON.stringify(attempt))
-      await file.sync()
-    } finally {
-      await file.close()
+      const file = await open(temporary, 'wx', 0o600)
+      try {
+        await file.writeFile(JSON.stringify(attempt))
+        await file.sync()
+      } finally {
+        await file.close()
+      }
+      await rename(temporary, this.journalPath)
+    } catch (error) {
+      await unlink(temporary).catch(() => undefined)
+      throw error
     }
   }
 }

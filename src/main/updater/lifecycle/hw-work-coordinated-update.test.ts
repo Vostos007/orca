@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
@@ -124,4 +124,40 @@ test('aligns HW-work to an already current desktop without selecting another rel
   await server.create().alignRunningDesktop(target)
   expect(server.cutovers()).toBe(1)
   await expect(readFile(journal)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+test('activates a prepared update when the desktop already runs the release it upgrades to', async () => {
+  const server = adapter()
+  server.setOfflineBeforeSwitch(true)
+  await expect(server.create().allowDesktopInstall(from, target)).rejects.toThrow(
+    'before activation'
+  )
+  expect(server.cutovers()).toBe(0)
+  server.setOfflineBeforeSwitch(false)
+  // The desktop now runs target, so aligning it must finish the prepared cutover, not refuse it.
+  await server.create().alignRunningDesktop(target)
+  await server.create().reconcile(target)
+  expect(server.cutovers()).toBe(1)
+  await expect(readFile(journal)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+test('records the attempt atomically without leaving a temporary file behind', async () => {
+  const server = adapter()
+  server.disconnectAfterSwitch()
+  await expect(server.create().allowDesktopInstall(from, target)).rejects.toThrow(
+    'connection closed'
+  )
+  await expect(JSON.parse(await readFile(journal, 'utf8'))).toMatchObject({
+    version: target,
+    sha256
+  })
+  expect(await readdir(root)).toEqual(['update.json'])
+})
+
+test('a journal write that cannot start leaves neither journal nor temporary file', async () => {
+  journal = join(root, 'absent', 'update.json')
+  const server = adapter()
+  await expect(server.create().allowDesktopInstall(from, target)).rejects.toThrow()
+  await expect(readFile(journal)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readdir(root)).toEqual([])
 })

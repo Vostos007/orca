@@ -1,25 +1,10 @@
 import { lstatSync } from 'node:fs'
-import { dirname, isAbsolute, normalize } from 'node:path'
+import { requireAdministratorPolicy } from './hw-run-administrator-policy'
 import Database from '../../sqlite/sync-database'
 import type { HwRunPrincipal, HwRunProjectState } from './hw-run-admission'
 
-function requireAdministratorPolicy(path: string): void {
-  if (process.platform !== 'linux' || !isAbsolute(path) || normalize(path) !== path) {
-    throw new Error('HW-run policy requires a canonical absolute Linux path.')
-  }
-  for (let current = path; ; current = dirname(current)) {
-    const info = lstatSync(current)
-    if (
-      info.uid !== 0 ||
-      (info.mode & 0o022) !== 0 ||
-      (current === path ? !info.isFile() || info.nlink !== 1 : !info.isDirectory())
-    ) {
-      throw new Error('HW-run policy must be administrator-controlled.')
-    }
-    if (dirname(current) === current) {
-      break
-    }
-  }
+function requireAdministratorPolicySync(path: string): void {
+  requireAdministratorPolicy(path, lstatSync)
 }
 
 export function readHwRunProjectState(
@@ -28,7 +13,7 @@ export function readHwRunProjectState(
   nativeRepoId: string
 ): HwRunProjectState | undefined {
   try {
-    requireAdministratorPolicy(path)
+    requireAdministratorPolicySync(path)
     const policy = new Database(path, { readonly: true, fileMustExist: true, timeout: 0 })
     try {
       policy.pragma('trusted_schema = OFF')

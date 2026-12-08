@@ -36,6 +36,28 @@ it.skipIf(process.platform !== 'linux')(
     vi.spyOn(runtime, 'getOrchestrationDispatchAuthority').mockImplementation((handle) =>
       mailVisible && handle === mailAuthority.terminalHandle ? mailAuthority : null
     )
+    const promptWrites: string[] = []
+    vi.spyOn(runtime, 'sendTerminalAgentPrompt').mockImplementation(
+      async (handle, prompt, options) => {
+        promptWrites.push(prompt)
+        options.beforeWrite?.(mailAuthority.ptyId)
+        return {
+          handle,
+          accepted: true,
+          bytesWritten: prompt.length,
+          prompt: {
+            requestId: options.requestId ?? 'req',
+            stages: ['input_accepted' as const],
+            provider: 'unsupported' as const,
+            observation: 'unsupported' as const,
+            processIncarnation: 'lab-pty:1',
+            generation: 1,
+            baselineWorkingSequence: 0,
+            submit: { pastedAt: 1, enteredAt: 2 }
+          }
+        }
+      }
+    )
     const journalDb = new Database(join(dir, 'jobs.db'))
     const { privateKey, publicKey } = generateKeyPairSync('ed25519')
     const actor = { issuer: 'https://example.invalid', subject: 'lab' }
@@ -218,6 +240,8 @@ it.skipIf(process.platform !== 'linux')(
       expect(db.db.prepare('SELECT count(*) AS count FROM fenced_dispatch_mail').get()?.count).toBe(
         1
       )
+      expect(promptWrites).toHaveLength(1)
+      expect(promptWrites[0]).toContain('One message')
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
       journalDb.close()

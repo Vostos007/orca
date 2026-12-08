@@ -51,7 +51,7 @@ on:
     outputs:
       packed:
         description: "'true' when both tarballs were packed and passed the required checks"
-        value: ${{ jobs.package.outputs.packed }}
+        value: ${{ jobs.gate.outputs.packed }}
 
 permissions:
   contents: read
@@ -242,3 +242,15 @@ jobs:
             out/orca-server/orca-server-linux-${{ matrix.arch }}.tar.gz.sha256
           if-no-files-found: error
           retention-days: 7
+
+  # A matrix leg failing late must not let one arch's outputs pose as both tarballs being packed.
+  gate:
+    needs: package
+    if: ${{ always() && needs.package.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      packed: ${{ needs.package.outputs.packed }}
+    steps:
+      - name: Forward the packed verdict of every architecture leg
+        run: echo "packed=${{ needs.package.outputs.packed }}"

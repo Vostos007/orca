@@ -119,7 +119,7 @@ def wait_for_orca(service, port):
     raise AssertionError(f"Orca did not become HTTP ready (launcher status: {service.poll()})")
 
 
-def check(version, expected, command=None, *, fd="0"):
+def check(version, expected, command=None, *, fd="0", bad_key=None):
     account = pwd.getpwnam("nobody")
     cli = Path("/opt/orca-ide/releases") / version / "opt/Orca/resources/bin/orca-ide"
     with (
@@ -127,16 +127,25 @@ def check(version, expected, command=None, *, fd="0"):
         tempfile.TemporaryDirectory(dir="/run", prefix="orca-fixture-") as socket_dir,
     ):
         root = Path(directory)
-        key = root / "public.pem"
+        # The signing key is a trust root: only a root-owned 0o644 file in a root-owned 0o755
+        # directory names it, readable by the daemon UID but unmodifiable by it.
+        key = Path(socket_dir) / "public.pem"
         key.write_bytes(
             b"-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(PUBLIC_KEY) + b"\n-----END PUBLIC KEY-----\n"
         )
+        key.chmod(0o644)
         policy = Path(socket_dir) / "policy.sqlite"
         if command:
             private_key = prepare_signed_fixture(root, Path(socket_dir), key, policy, account)
         else:
             with sqlite3.connect(policy) as db:
                 db.execute("CREATE TABLE fixture_only (value TEXT)")
+        if bad_key == "foreign":
+            os.chown(key, account.pw_uid, account.pw_gid)
+        elif bad_key == "symlink":
+            actual = Path(socket_dir) / "actual.pem"
+            key.replace(actual)
+            key.symlink_to(actual)
         os.chown(root, account.pw_uid, account.pw_gid)
         os.chmod(socket_dir, 0o755)
         endpoint = Path(socket_dir) / "fixture.sock"
@@ -231,5 +240,7 @@ if __name__ == "__main__":
             for _ in range(2):
                 check("packaged orcad", True, command)
                 check("packaged orcad (wrong descriptor)", False, command, fd="1")
+                check("packaged orcad (foreign-owned key)", False, command, bad_key="foreign")
+                check("packaged orcad (symlinked key)", False, command, bad_key="symlink")
     else:
         raise SystemExit("usage: hw-work-hw-run-fixture.py [--artifact OUT_ORCAD]")

@@ -1,4 +1,5 @@
 import { spawnWorkerThread } from '../../worker-threads/worker-thread-spawn'
+import { ORCHESTRATION_READINESS_TIMEOUT_MS } from '../../../shared/orchestration/orchestration-timing-budgets'
 import {
   currentWorkerEntryLayout,
   resolveWorkerThreadEntryPath
@@ -24,7 +25,8 @@ export function createHwRunStorage({ policyPath, journalPath }: HwRunStoragePath
         name: 'orca-hw-run-storage',
         workerData: { policyPath, journalPath }
       }),
-    idleTeardownMs: 60_000,
+    // Why: a ~60s launch returns to call journal.bind; retiring at the readiness timeout races it.
+    idleTeardownMs: 5 * ORCHESTRATION_READINESS_TIMEOUT_MS,
     maxConsecutiveDeaths: 2,
     queueCap: { maxQueuedCalls: 32, describeFull: () => 'HW-run storage queue is full.' },
     awaitRetirement: true,

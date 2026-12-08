@@ -34,7 +34,22 @@ def extract_app_member(payload, member, destination, seen):
     payload.extract(safe, destination, filter="data")
 
 
+def verify_extracted_links(destination):
+    """A two-entry traversal must not leave any symlink resolving outside the application tree."""
+    app_root = os.path.join(destination, *APP.parts)
+    for current, directories, files in os.walk(app_root):
+        for name in directories + files:
+            path = os.path.join(current, name)
+            if os.path.islink(path):
+                resolved = os.path.realpath(path)
+                if os.path.commonpath((app_root, resolved)) != app_root:
+                    raise ValueError("Application archive link escapes its tree")
+
+
 def server_digest(archive, destination=None):
+    if destination is not None:
+        # Canonicalize up front so a symlinked or trailing-slash destination compares consistently.
+        destination = os.path.realpath(destination)
     with subprocess.Popen(
         ["/usr/bin/dpkg-deb", "--fsys-tarfile", archive],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -58,6 +73,8 @@ def server_digest(archive, destination=None):
                     pass
             if process.wait() != 0 or (destination is None and digest is None):
                 raise ValueError("Could not read the packaged server entry point")
+            if destination is not None:
+                verify_extracted_links(destination)
             return digest
         finally:
             if process.poll() is None:

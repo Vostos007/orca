@@ -20,6 +20,14 @@ export function markFencedDispatchMailHandedToTerminal(
     .run(messageId)
 }
 
+export function isFencedDispatchMailOffered(db: OrchestrationDb, messageId: string): boolean {
+  ensureFencedDispatchMail(db)
+  return (
+    db.db.prepare('SELECT offered_at FROM fenced_dispatch_mail WHERE message_id = ?').get(messageId)
+      ?.offered_at != null
+  )
+}
+
 export type FencedDispatchRecipient = LocalDispatchProcess & {
   runId: string
   dispatchId: string
