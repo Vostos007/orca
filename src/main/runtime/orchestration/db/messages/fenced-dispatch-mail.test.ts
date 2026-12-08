@@ -38,6 +38,34 @@ describe.skipIf(process.platform !== 'linux')('fenced_dispatch_mail schema migra
     return db
   }
 
+  /** The base commit 4bd8b319750 schema: no pasted_at, no ambiguous_at. */
+  function createBaseSchemaDb(rows: { messageId: string; offeredAt: string | null }[]) {
+    const db = new OrchestrationDb(':memory:')
+    db.db.exec(`
+      CREATE TABLE fenced_dispatch_mail (
+        operation_id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL UNIQUE,
+        recipient_key TEXT NOT NULL,
+        actor_issuer TEXT NOT NULL,
+        actor_subject TEXT NOT NULL,
+        actor_label TEXT NOT NULL,
+        body TEXT NOT NULL,
+        offered_at TEXT,
+        acknowledged_at TEXT
+      )
+    `)
+    for (const row of rows) {
+      db.db
+        .prepare(
+          `INSERT INTO fenced_dispatch_mail
+            (operation_id, message_id, recipient_key, actor_issuer, actor_subject, actor_label, body, offered_at)
+           VALUES (?, ?, 'key', 'issuer', 'subject', 'label', 'body', ?)`
+        )
+        .run(`op-${row.messageId}`, row.messageId, row.offeredAt)
+    }
+    return db
+  }
+
   it('backfills ambiguous_at for legacy rows pasted but never offered', () => {
     const db = createLegacyDb([
       { messageId: 'msg-legacy', pastedAt: '2026-12-01 00:00:00', offeredAt: null }
@@ -68,6 +96,27 @@ describe.skipIf(process.platform !== 'linux')('fenced_dispatch_mail schema migra
     try {
       expect(isFencedDispatchMailAmbiguous(db, 'msg-offered')).toBe(false)
       expect(isFencedDispatchMailAmbiguous(db, 'msg-unpasted')).toBe(false)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('marks every base-schema row that was never offered ambiguous at migration', () => {
+    // The old process inserted the mail and may even have pasted it, but died before offered_at;
+    // with no pasted_at column, an unoffered row cannot be told apart from a clean retry.
+    const db = createBaseSchemaDb([
+      { messageId: 'msg-base', offeredAt: null },
+      { messageId: 'msg-base-offered', offeredAt: '2026-12-01 00:00:01' }
+    ])
+    try {
+      // The first mail read runs the migration that adds ambiguous_at and backfills it.
+      expect(isFencedDispatchMailAmbiguous(db, 'msg-base')).toBe(true)
+      expect(isFencedDispatchMailAmbiguous(db, 'msg-base-offered')).toBe(false)
+      const row = db.db
+        .prepare('SELECT ambiguous_at FROM fenced_dispatch_mail WHERE message_id = ?')
+        .get('msg-base') as { ambiguous_at: string | null }
+      // The base schema kept no paste time, so the migration stamps the current time.
+      expect(row.ambiguous_at).toEqual(expect.any(String))
     } finally {
       db.close()
     }

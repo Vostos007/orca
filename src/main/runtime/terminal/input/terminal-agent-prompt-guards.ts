@@ -46,7 +46,12 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
     failure: string,
     onRefused?: () => void
   ): Promise<void> {
-    const settlement = await this.settleAcknowledgedAgentPromptInput(ptyId, data, options)
+    // The plain path must not await the settlement helper even for a null settlement: that
+    // microtask yield after the last synchronous check lets state go stale before the write lands.
+    const settlement =
+      options.acknowledgeWrite === true || options.expectedBinding !== undefined
+        ? await this.settleAcknowledgedAgentPromptInput(ptyId, data, options)
+        : null
     if (settlement !== null) {
       if (settlement.outcome !== 'accepted') {
         if (settlement.outcome === 'refused') {
@@ -305,11 +310,20 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
     if (typedAt !== null && typedAt >= pastedAt) {
       return 'terminal-input'
     }
-    const state = this.readWholeScreenModel(ptyId)
+    // A screen this gate cannot read synchronously is an unknown state, not a dialog-free one:
+    // fail closed, like the retry Enter gate, instead of answering an unseen dialog.
+    let screen: { lines: string[]; draft?: string } | null
+    if (this.providerSnapshotPreferredPtys.has(ptyId)) {
+      screen = this.readCurrentProviderVisibleState(ptyId)
+    } else {
+      const state = this.readWholeScreenModel(ptyId)
+      screen = state ? projectTerminalVisibleLines(state.emulator) : null
+    }
+    if (screen === null) {
+      return 'agent-interactive-prompt'
+    }
     return (
-      (state
-        ? readSubmitHoldOnScreen(projectTerminalVisibleLines(state.emulator), briefDrafts)
-        : null) ??
+      readSubmitHoldOnScreen(screen, briefDrafts) ??
       this.readAgentPromptPermissionHold(handle, ptyId, permissionBaseline, currentActivity)
     )
   }

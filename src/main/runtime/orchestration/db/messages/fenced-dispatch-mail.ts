@@ -90,13 +90,10 @@ function ensureFencedDispatchMail(db: OrchestrationDb): void {
   ) {
     db.db.exec('ALTER TABLE fenced_dispatch_mail ADD COLUMN offered_at TEXT')
   }
-  if (
-    !db.db
-      .prepare(
-        "SELECT 1 FROM pragma_table_info('fenced_dispatch_mail') WHERE name = 'ambiguous_at'"
-      )
-      .get()
-  ) {
+  const ambiguousAtAdded = !db.db
+    .prepare("SELECT 1 FROM pragma_table_info('fenced_dispatch_mail') WHERE name = 'ambiguous_at'")
+    .get()
+  if (ambiguousAtAdded) {
     db.db.exec('ALTER TABLE fenced_dispatch_mail ADD COLUMN ambiguous_at TEXT')
   }
   // Rows pasted under the legacy schema but never offered became ambiguous the moment this
@@ -108,6 +105,13 @@ function ensureFencedDispatchMail(db: OrchestrationDb): void {
   ) {
     db.db.exec(
       'UPDATE fenced_dispatch_mail SET ambiguous_at = pasted_at WHERE pasted_at IS NOT NULL AND offered_at IS NULL AND ambiguous_at IS NULL'
+    )
+  } else if (ambiguousAtAdded) {
+    // The base schema kept neither pasted_at nor ambiguous_at, so an unoffered row cannot be told
+    // apart from one whose paste already landed: every unoffered row migrates ambiguous, and its
+    // replay fails closed instead of dispatching the protected mail a second time.
+    db.db.exec(
+      "UPDATE fenced_dispatch_mail SET ambiguous_at = datetime('now') WHERE offered_at IS NULL AND ambiguous_at IS NULL"
     )
   }
 }

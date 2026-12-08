@@ -163,6 +163,7 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
         options.recheckBeforeWrite?.()
         options.onBeforeFirstWrite?.()
         firstWriteDispatched = true
+        pastedAt = Date.now()
         await this.writeAgentPromptInput(
           ptyId,
           initialWrite,
@@ -173,7 +174,6 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
             options.onFirstWriteRefused?.()
           }
         )
-        pastedAt = Date.now()
         this.windowsAntigravityPromptFiles.track(ptyId, stagedFilePath)
         if (submitWithPaste) {
           enteredAt = pastedAt

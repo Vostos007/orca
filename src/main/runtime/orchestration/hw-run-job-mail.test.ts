@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import type { RuntimeTerminalSend } from '../../../shared/terminal/runtime/runtime-terminal-send-contract'
 import { OrcaRuntimeService } from '../orca-runtime'
@@ -218,6 +219,7 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
       send,
       request,
       journal,
+      capture: () => mail.capture(db, receipt),
       withheld: () => (reply = withheldSend),
       accepted: () => (reply = acceptedSend),
       refuseSend: () => (sendError = new Error('terminal_not_writable')),
@@ -505,6 +507,59 @@ describe.skipIf(process.platform !== 'linux')('HW-run fenced job mail', () => {
       const replay = await ctx.send()
       expect(replay).toEqual(first)
       expect(ctx.prompts).toHaveLength(1)
+    } finally {
+      ctx.db.close()
+    }
+  })
+
+  it('migrates a base-schema unoffered mail to ambiguous and refuses its replay with zero dispatches', async () => {
+    const ctx = setup()
+    try {
+      // The base commit 4bd8b319750 schema: the old process inserted the mail and may have
+      // pasted its body, but died before offered_at was marked; no pasted_at or ambiguous_at
+      // column existed to record either state.
+      ctx.db.db.exec(`
+        CREATE TABLE fenced_dispatch_mail (
+          operation_id TEXT PRIMARY KEY,
+          message_id TEXT NOT NULL UNIQUE,
+          recipient_key TEXT NOT NULL,
+          actor_issuer TEXT NOT NULL,
+          actor_subject TEXT NOT NULL,
+          actor_label TEXT NOT NULL,
+          body TEXT NOT NULL,
+          offered_at TEXT,
+          acknowledged_at TEXT
+        )
+      `)
+      const key = ctx.capture()
+      expect(key).toEqual(expect.any(String))
+      // The old operation had already bound the recipient and journaled this request key.
+      expect(ctx.journal.bindRecipient('job_mail', key!)).toBe(true)
+      const operationId = createHash('sha256')
+        .update(
+          JSON.stringify([
+            'hw-run-mail-v1',
+            'https://example.invalid',
+            'lab',
+            'job_mail',
+            'send-one'
+          ])
+        )
+        .digest('hex')
+      ctx.db.db
+        .prepare(
+          `INSERT INTO fenced_dispatch_mail
+            (operation_id, message_id, recipient_key, actor_issuer, actor_subject, actor_label, body)
+           VALUES (?, 'msg-legacy-base', ?, 'https://example.invalid', 'lab', 'Alfredo', 'One message')`
+        )
+        .run(operationId, key!)
+      // The replay's first mail read runs the migration, which marks the unoffered legacy row
+      // ambiguous; the operation then fails closed instead of dispatching the mail a second time.
+      await expect(ctx.send()).rejects.toThrow('uncertain; refusing replay')
+      expect(ctx.pastedBodies()).toBe(0)
+      expect(ctx.prompts).toHaveLength(0)
+      expect(ctx.ambiguous()).toEqual(expect.any(String))
+      expect(ctx.offered()).toBeNull()
     } finally {
       ctx.db.close()
     }

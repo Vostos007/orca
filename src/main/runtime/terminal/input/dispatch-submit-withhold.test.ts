@@ -85,3 +85,89 @@ it.each([
     }
   }
 )
+
+function setupCodexWorkerPty(onWrite: (data: string) => boolean) {
+  const runtime = new OrcaRuntimeService()
+  runtime.setPtyController({
+    write: (_ptyId: string, data: string) => onWrite(data),
+    kill: () => true,
+    getForegroundProcess: async () => 'codex',
+    getSize: () => ({ cols: 100, rows: 30 })
+  })
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the protected registration a spawned worker terminal goes through; no public seam exists.
+  const internals = runtime as unknown as {
+    registerPty: (ptyId: string, worktreeId: string) => void
+    issuePtyHandle: (pty: unknown) => void
+    ptysById: Map<string, unknown>
+    handles: Map<string, unknown>
+  }
+  internals.registerPty('pty-1', 'wt-1')
+  runtime.onPtyData('pty-1', COMPOSER, 1)
+  internals.issuePtyHandle(internals.ptysById.get('pty-1'))
+  const [handle] = internals.handles.keys()
+  return { runtime, handle }
+}
+
+it('withholds the first Enter when the screen model vanishes under the pre-Enter admission hook', async () => {
+  const writes: string[] = []
+  let beforeWriteCalls = 0
+  const { runtime, handle } = setupCodexWorkerPty((data) => {
+    writes.push(data)
+    return true
+  })
+  try {
+    const sent = await runtime.sendTerminalAgentPrompt(handle, 'Carry out the task. '.repeat(100), {
+      inputKind: 'orchestration',
+      acceptQueued: true,
+      observationTimeoutMs: 0,
+      requestId: 'req-vanished-model',
+      withholdSubmitOnDialog: true,
+      beforeWrite: () => {
+        beforeWriteCalls += 1
+        if (beforeWriteCalls === 2) {
+          // A stream break (data-gap clear) drops the in-memory grid right where the pre-Enter
+          // hook awaits: the unknown screen must hold Enter, not send it blind into a dialog.
+          runtime.notePtyDataGap('pty-1')
+        }
+      }
+    })
+    // The paste landed; the first Enter never left, and the receipt reports the hold.
+    expect(writes.some((data) => data.includes('Carry out the task.'))).toBe(true)
+    expect(writes.includes('\r')).toBe(false)
+    expect(sent.prompt?.submit).toMatchObject({ withheldFor: 'agent-interactive-prompt' })
+  } finally {
+    await runtime.onPtyExit('pty-1', 0)
+  }
+})
+
+it('writes the plain first Enter synchronously after the final check, with zero microtask yields', async () => {
+  const order: string[] = []
+  const { runtime, handle } = setupCodexWorkerPty((data) => {
+    order.push(data === '\r' ? 'write-enter' : 'write-body')
+    return true
+  })
+  try {
+    const sent = await runtime.sendTerminalAgentPrompt(handle, 'Carry out the task. '.repeat(100), {
+      inputKind: 'orchestration',
+      acceptQueued: true,
+      observationTimeoutMs: 0,
+      requestId: 'req-plain-sync',
+      withholdSubmitOnDialog: true,
+      recheckBeforeWrite: () => {
+        order.push('recheck')
+        // Any await between the final check and the write dispatch lets this microtask win.
+        void Promise.resolve().then(() => order.push('microtask-yield'))
+      }
+    })
+    expect(sent.prompt?.submit).toMatchObject({ enteredAt: expect.any(Number) })
+    const enterIndex = order.indexOf('write-enter')
+    expect(enterIndex).toBeGreaterThan(0)
+    // The final synchronous check and the Enter write share one tick; the microtask the check
+    // queued ran only after the write dispatched. Old behavior awaited the settlement helper
+    // even for a null settlement and yielded here first, letting state go stale before Enter.
+    expect(order[enterIndex - 1]).toBe('recheck')
+    expect(order[enterIndex + 1]).toBe('microtask-yield')
+  } finally {
+    await runtime.onPtyExit('pty-1', 0)
+  }
+})
