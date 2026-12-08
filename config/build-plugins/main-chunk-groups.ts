@@ -21,6 +21,7 @@ export const UNPACKED_MAIN_WORKER_ENTRY_NAMES = [
   'agent-identity-worker-entry',
   'bots-db-worker-entry',
   'orchestration-reader-entry',
+  'hw-run-storage-worker-entry',
   'session-search-worker-entry',
   'journal-sql-worker-entry',
   'journal-sql-reader-entry',
@@ -330,11 +331,9 @@ export function createMainChunkGrouping(): MainChunkGrouping {
         test: (id: string) => chunkNameByModuleId.get(id) === name
       }))
     },
-    chunkFileNames: (chunkInfo) => {
-      if (chunkInfo.name === 'rolldown-runtime') {
-        return `chunks/${UNPACKED_CHUNK_PREFIX}rolldown-runtime-[hash].js`
-      }
-      return 'chunks/[name]-[hash].js'
-    }
+    chunkFileNames: (chunkInfo) =>
+      chunkInfo.name === 'rolldown-runtime'
+        ? `chunks/${UNPACKED_CHUNK_PREFIX}rolldown-runtime-[hash].js`
+        : 'chunks/[name]-[hash].js'
   }
 }
