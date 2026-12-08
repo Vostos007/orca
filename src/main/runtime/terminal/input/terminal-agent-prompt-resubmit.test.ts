@@ -1,11 +1,16 @@
 import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { HeadlessEmulator } from '../../../daemon/emulation/headless-emulator'
 import {
   AGENT_PROMPT_SUBMIT,
   buildAgentPromptPasteBytes
 } from '../../../../shared/agent-launch/startup/agent-prompt-injection'
-import { writeRefused } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
+import {
+  WRITE_ACCEPTED,
+  writeRefused
+} from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 import { OrcaRuntimeService } from '../../orca-runtime'
+import type { RuntimeHeadlessTerminal } from '../records/runtime-terminal-state-records'
 import type { AgentPromptActivity } from './agent-prompt-submission-verification'
 import type { RuntimeAgentPromptWriteOptions } from './agent-prompt-write-options'
 
@@ -18,14 +23,30 @@ class ResubmitTestRuntime extends OrcaRuntimeService {
   draftReads: (string | undefined)[] = []
   renderGateCalls: { pasteIngestMs: number; prompt: string | undefined }[] = []
   hostPlatform: NodeJS.Platform = 'win32'
+  /** Fires while the loop's async wait-screen read is in flight. */
+  onWaitScreenRead?: () => void
+  /** The synchronous in-memory grid the zero-await pre-Enter gate reads; null when absent. */
+  screenModel: RuntimeHeadlessTerminal | null = null
 
   protected override getPtyWriteHostPlatform(): NodeJS.Platform {
     return this.hostPlatform
   }
 
   protected override async readCurrentTerminalWaitScreen() {
-    const draft = this.draftReads.shift()
-    return { lines: [], waitText: '', draft, isAlternateScreen: false, sequence: 0, generation: 1 }
+    const screen = {
+      lines: [] as string[],
+      waitText: '',
+      draft: this.draftReads.shift(),
+      isAlternateScreen: false,
+      sequence: 0,
+      generation: 1
+    }
+    this.onWaitScreenRead?.()
+    return screen
+  }
+
+  protected override readWholeScreenModel(): RuntimeHeadlessTerminal | null {
+    return this.screenModel
   }
 
   protected override createAgentPromptRenderGate(
@@ -114,12 +135,13 @@ describe('resubmitHeldAgentPrompt single-miss resilience and renderGate ordering
     })
     runtime.setupAgentPty('codex')
 
-    // Sequence of readHeldPromptDraft reads:
-    // Retry 1: holds (main check) -> holds (post-beforeWrite recheck) => writes Enter #1 (gatedResubmits = 1)
+    // Sequence of readHeldPromptDraft reads (one per loop iteration; the screen re-read that
+    // used to follow the admission hook is gone, replaced by the synchronous pre-Enter gate):
+    // Retry 1: holds => writes Enter #1 (gatedResubmits = 1)
     // Check 2: undefined (single transient repaint miss!) => must NOT exit (consecutiveGoneReads = 1)
-    // Check 3: holds (main check) -> holds (post-beforeWrite recheck) => resets counter, writes Enter #2 (gatedResubmits = 2)
+    // Check 3: holds => resets counter, writes Enter #2 (gatedResubmits = 2)
     // Check 4: undefined (miss #1) -> Check 5: undefined (miss #2) => exits cleanly with resubmits = 2!
-    runtime.draftReads = [PROMPT, PROMPT, undefined, PROMPT, PROMPT, undefined, undefined]
+    runtime.draftReads = [PROMPT, undefined, PROMPT, undefined, undefined]
 
     const baseline: AgentPromptActivity = {
       generation: 1,
@@ -168,8 +190,9 @@ describe('resubmitHeldAgentPrompt single-miss resilience and renderGate ordering
     runtime.setupAgentPty('codex')
     runtime.setPtyIncarnation('inc-r')
 
-    // The composer still holds the prompt, so one gated retry attempts Enter.
-    runtime.draftReads = [PROMPT, PROMPT]
+    // The composer still holds the prompt on the loop's single screen read, so one gated retry
+    // attempts Enter through the acknowledged write.
+    runtime.draftReads = [PROMPT]
 
     const baseline: AgentPromptActivity = {
       generation: 1,
@@ -202,6 +225,136 @@ describe('resubmitHeldAgentPrompt single-miss resilience and renderGate ordering
     expect(acknowledged).toEqual([{ data: AGENT_PROMPT_SUBMIT, expectedIncarnationId: 'inc-r' }])
     expect(plainWrites).toEqual([])
     expect(runtime.draftReads).toHaveLength(0)
+  })
+
+  it('revoking project admission during the resubmit screen read prevents every retry Enter', async () => {
+    vi.useFakeTimers()
+    const runtime = new ResubmitTestRuntime(null)
+    const writes: string[] = []
+    runtime.setPtyController({
+      write: (_ptyId, data) => {
+        writes.push(data)
+        return true
+      },
+      kill: vi.fn(),
+      getForegroundProcess: async () => null
+    })
+    runtime.setupAgentPty('codex')
+
+    // The revocation lands while the loop's own async screen read is in flight; the admission
+    // hook that follows is the last async gate before Enter, so it must refuse the revoked send.
+    let admitted = true
+    runtime.onWaitScreenRead = () => {
+      admitted = false
+    }
+    runtime.draftReads = [PROMPT]
+
+    const baseline: AgentPromptActivity = {
+      generation: 1,
+      permissionSequence: 0,
+      workingSequence: 0,
+      explicitWorkingStartedAt: null,
+      outputSequence: 0,
+      status: 'idle'
+    }
+    const resubmitPromise = runtime.runResubmit(
+      1,
+      {
+        inputKind: 'orchestration',
+        beforeWrite: () => {
+          if (!admitted) {
+            throw new Error('project admission revoked')
+          }
+        },
+        // Recipient-only recheck: the async admission state is invisible to it.
+        recheckBeforeWrite: () => undefined
+      },
+      {
+        baseline,
+        readActivity: () => baseline,
+        prompt: PROMPT,
+        heldBudgetMs: 12_000
+      }
+    )
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    const resubmits = await resubmitPromise
+
+    // The admission hook caught the revocation the read window let in: zero retry Enters.
+    expect(resubmits).toBe(0)
+    expect(writes).toEqual([])
+  })
+
+  it('an acknowledged fresh-Codex retry Enter is gated on the live screen, so a dialog under the admission hook is never answered', async () => {
+    vi.useFakeTimers()
+    const runtime = new ResubmitTestRuntime(null)
+    const writes: string[] = []
+    const acknowledged: string[] = []
+    runtime.setPtyController({
+      write: (_ptyId, data) => {
+        writes.push(data)
+        return true
+      },
+      writeAcknowledged: (_ptyId, data) => {
+        acknowledged.push(data)
+        return WRITE_ACCEPTED
+      },
+      kill: vi.fn(),
+      getForegroundProcess: async () => null
+    })
+    runtime.setupAgentPty('codex')
+
+    // A real caught-up grid the zero-await pre-Enter gate reads synchronously: the composer holds
+    // the prompt, then the admission hook's await repaints it into a non-permission dialog.
+    const emulator = new HeadlessEmulator({ cols: 200, rows: 8 })
+    await emulator.write(
+      `\x1b[2J\x1b[1;1H\x1b[1m\u203A\x1b[22m ${PROMPT}\x1b[2;1Hgpt-5.4 \u00B7 high Fast\x1b[1;${PROMPT.length + 3}H`
+    )
+    runtime.screenModel = {
+      emulator,
+      outputSequence: 0,
+      writeChain: Promise.resolve()
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the gate reads only emulator, outputSequence and the reflow/sync fields, all defaulted here.
+    } as unknown as RuntimeHeadlessTerminal
+    const dialog = 'Codex needs your choice: Do you trust this workspace?\r\n  1. Yes, allow  2. No'
+    const beforeWrite = async (): Promise<void> => {
+      await emulator.write(`\x1b[2J\x1b[1;1H${dialog}`)
+    }
+    // The wait-screen reads keep reporting the held draft: only the synchronous gate may stop Enter.
+    runtime.draftReads = [PROMPT, PROMPT, PROMPT]
+
+    const baseline: AgentPromptActivity = {
+      generation: 1,
+      permissionSequence: 0,
+      workingSequence: 0,
+      explicitWorkingStartedAt: null,
+      outputSequence: 0,
+      status: 'idle'
+    }
+    const resubmitPromise = runtime.runResubmit(
+      1,
+      {
+        inputKind: 'launch',
+        composerReady: true,
+        acknowledgeWrite: true,
+        beforeWrite
+      },
+      {
+        baseline,
+        readActivity: () => baseline,
+        prompt: PROMPT,
+        heldBudgetMs: 12_000
+      }
+    )
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    const resubmits = await resubmitPromise
+
+    // Old behavior: a blind retry Enter answered the dialog with zero screen reads. The fixed
+    // order runs the screen read before the hook and judges the post-hook grid synchronously.
+    expect(resubmits).toBe(0)
+    expect(writes).toEqual([])
+    expect(acknowledged).toEqual([])
   })
 
   it('creates renderGate after Windows Antigravity prompt-file offload using the rewritten short pointer', async () => {

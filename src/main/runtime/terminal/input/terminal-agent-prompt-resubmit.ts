@@ -4,10 +4,10 @@ import {
   isHeldAgentPromptDraft,
   openCodeCollapsesPaste
 } from '../../../../shared/agent-launch/startup/agent-prompt-injection'
-import type { AgentPromptActivity } from './agent-prompt-submission-verification'
 import {
   isAgentPromptStalledError,
-  verifyAgentPromptSubmission
+  verifyAgentPromptSubmission,
+  type AgentPromptActivity
 } from './agent-prompt-submission-verification'
 import { TUI_AGENT_CONFIG } from '../../../../shared/agent-launch/catalog/tui-agent-config'
 import type { TerminalAgent } from '../../../../shared/agent-status/identity/terminal-agent'
@@ -17,7 +17,10 @@ import {
   verifyDeferredPointerOnProviderScreen,
   type DeferredPointerComposerState
 } from './agent-composer-draft-reader'
-import { OrcaRuntimeWithAcknowledgedAgentPromptInput } from './terminal-agent-prompt-acknowledged-write'
+import {
+  OrcaRuntimeWithHeldPromptRetryEnterGate,
+  type HeldAgentPrompt
+} from './terminal-agent-prompt-retry-enter-gate'
 
 /** How often a held prompt is re-read when the agent sets no blind-retry delay. */
 const HELD_PROMPT_RECHECK_MS = 1000
@@ -25,15 +28,6 @@ const HELD_PROMPT_RECHECK_MS = 1000
 const DSH_LAUNCHPAD_SUBMIT_EXTENSION_MS = 4 * 60_000
 /** Once past the normal submit budget, sample activity at 2 s cadence instead of 50 ms so main-thread tail reads stay bounded. */
 const DSH_LAUNCHPAD_EXTENDED_POLL_MS = 2_000
-
-type HeldAgentPrompt = {
-  baseline: AgentPromptActivity
-  readActivity: () => AgentPromptActivity
-  /** Synchronous writability recheck run after the last await, immediately before retry Enter. */
-  assertWritable?: () => void
-  prompt: string | undefined
-  heldBudgetMs: number
-}
 
 /** Whether an OpenCode send keeps retrying past its resolution: OpenCode inserts a paste it
  *  collapses into `[Pasted ~N lines]` asynchronously, so an Enter that beats it leaves the prompt
@@ -47,7 +41,7 @@ function armsOpenCodePasteRetry(held: HeldAgentPrompt): boolean {
   )
 }
 
-export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntimeWithAcknowledgedAgentPromptInput {
+export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntimeWithHeldPromptRetryEnterGate {
   /** The extra Enters a send waits for; OpenCode's paste retry runs on after the send instead. */
   protected resubmitHeldAgentPromptForSend(
     ptyId: string,
@@ -157,7 +151,14 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
     const gated = held.heldBudgetMs > 0 && prompt !== undefined
     // Why: the draft reader knows dsh's launchpad and chat composer; its first-run guide covers them once ready.
     const readsDshDraft = agent === 'dsh'
-    let blind = options.composerReady === true && !readsDshDraft && retryDelayMs !== undefined
+    // A fenced or withheld send never retries blind: its retry Enter owes screen verification, so
+    // a dialog that appears under the admission hook cannot be answered unread.
+    let blind =
+      options.composerReady === true &&
+      !readsDshDraft &&
+      retryDelayMs !== undefined &&
+      options.acknowledgeWrite !== true &&
+      options.withholdSubmitOnDialog !== true
     if (!blind && !gated) {
       return 0
     }
@@ -215,19 +216,7 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
           continue
         }
         consecutiveGoneReads = 0
-        // The caller's admission hook precedes the re-read and permission check that gate Enter: its
-        // await can repaint the draft into a dialog or revoke the recipient, so Enter must judge the
-        // post-hook state, never the pre-hook one.
-        await options.beforeWrite?.(ptyId)
-        // The re-read judges a fresh grid after the main read's own yield and the hook's await.
         if (!blind) {
-          if (!(await holdsPrompt())) {
-            if (readsDshDraft || openCode || agent === 'pi' || ++consecutiveGoneReads >= 2) {
-              return resubmits
-            }
-            continue
-          }
-          consecutiveGoneReads = 0
           if (Date.now() >= deadline) {
             if (launchpadExtensionMs === 0 || Date.now() >= hardDeadline) {
               return resubmits
@@ -235,10 +224,24 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
             deadline = hardDeadline
           }
         }
+        // The turn-start and permission verdict runs before the admission hook: nothing async may
+        // sit between the hook's answer and the Enter it admits.
         if (await agentPromptSettledWithin(held, 0, options.signal)) {
           return resubmits
         }
-        // Zero awaits from here to the write dispatch: state and recipients rechecked synchronously.
+        // The caller's admission hook is the last await before the retry Enter: every screen read
+        // and the verdict above already ran, so what its await repaints or revokes is judged
+        // synchronously below, never through another async read that would reopen the window.
+        await options.beforeWrite?.(ptyId)
+        // Zero awaits from here to the write dispatch: the live grid, the permission facts and the
+        // recipients are rechecked synchronously, so a dialog or revocation landing under the
+        // hook's await cannot slip between the admission answer and the Enter it admitted.
+        if (this.agentPromptUnsafeForRetryEnter(held)) {
+          return resubmits
+        }
+        if (!blind && !this.heldPromptHoldsForRetryEnter(ptyId, agent, prompt, resubmits)) {
+          return resubmits
+        }
         held.assertWritable?.()
         options.recheckBeforeWrite?.()
         // A fenced send's retry Enter clears the same acknowledged-write fence as its first Enter;

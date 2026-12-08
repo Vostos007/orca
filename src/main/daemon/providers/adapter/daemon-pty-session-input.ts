@@ -12,6 +12,15 @@ import {
   type WriteSettlement
 } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 
+/** Refusal codes a transport or RPC layer attaches as a structured `code`: exact membership only. */
+const PRE_WRITE_REFUSAL_CODES = new Set([
+  'terminal_handle_stale',
+  'session_not_found',
+  'unknown_method',
+  'method_not_found',
+  'invalid_params'
+])
+
 /** A refusal the daemon proves before session-input-path can land a byte: only these clear a
  *  durable mailbox fence, because any other reply error may come from a write that already
  *  landed (session-input-path throws input-closed and native I/O errors after session.write). */
@@ -22,18 +31,20 @@ function isProvenPreWriteRefusal(error: unknown): boolean {
   if (error instanceof DaemonRequestTimeoutError || error instanceof DaemonConnectionLostError) {
     return false
   }
+  const code = (error as { code?: unknown } | null | undefined)?.code
+  if (typeof code === 'string') {
+    return PRE_WRITE_REFUSAL_CODES.has(code)
+  }
+  // Only the message survives daemon transport, so judge the exact refusal text: an includes()
+  // match would let a post-write error whose sessionId contains a token forge a proven refusal.
   const message = error instanceof Error ? error.message : String(error)
   return (
-    message.includes('terminal_handle_stale') ||
-    message.includes('session_not_found') ||
-    message.includes('Session not found') ||
-    message.includes('unknown_method') ||
-    message.includes('method_not_found') ||
-    // The local form an older daemon answers an unknown request type with, pre-write by construction.
-    message.includes('Unknown request type') ||
-    message.includes('invalid_params') ||
+    message === 'terminal_handle_stale' ||
     // The router's write_fenced params validation, thrown before any byte is dispatched.
-    message.includes('write_fenced requires expectedIncarnationId')
+    message === 'write_fenced requires expectedIncarnationId' ||
+    // The local form an older daemon answers an unknown request type with, pre-write by construction.
+    message === 'Unknown request type: write' ||
+    message === 'Unknown request type: write_fenced'
   )
 }
 
@@ -115,7 +126,9 @@ export abstract class DaemonPtySessionInput extends DaemonPtySessionSpawn {
       // replay cannot double-paste behind a cleared ambiguous_at.
       const timeout = error instanceof DaemonRequestTimeoutError
       const provenRefusal = isProvenPreWriteRefusal(error)
-      if (!provenRefusal && recoverable) {
+      // Recovery reconnection is for transport loss or a wedged daemon only: a live daemon that
+      // answered a per-session error over an intact connection leaves sibling sessions alone.
+      if ((timeout || error instanceof DaemonConnectionLostError) && recoverable) {
         this.armWriteRecovery(id)
       }
       if (provenRefusal) {

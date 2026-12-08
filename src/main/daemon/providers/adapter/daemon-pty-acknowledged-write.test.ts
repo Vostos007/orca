@@ -9,12 +9,16 @@ import { WRITE_ACCEPTED } from '../../../../shared/terminal/pty/lifecycle/pty-wr
 
 type WriteRequestPayload = { sessionId: string; data: string; expectedIncarnationId?: string }
 
-function acknowledgedAdapter(refuseWith: Error | null) {
+function acknowledgedAdapter(
+  refuseWith: Error | null,
+  hooks?: { recoverable?: boolean; onArmWriteRecovery?: () => void }
+) {
   const requests: { type: string; payload: WriteRequestPayload }[] = []
   const adapter = new DaemonPtyAdapter({ socketPath: '/nonexistent', tokenPath: '/nonexistent' })
   Object.assign(adapter, {
     // The acknowledged path reuses the write-availability checks; nothing is recovering here.
-    prepareWrite: () => false,
+    prepareWrite: () => hooks?.recoverable === true,
+    armWriteRecovery: () => hooks?.onArmWriteRecovery?.(),
     inputClosedIncarnations: { isClosed: () => false },
     client: {
       request: async (type: string, payload: WriteRequestPayload) => {
@@ -112,5 +116,67 @@ it('a daemon error that may follow a partial write stays unverifiable, never a r
   expect(await sessionGone.adapter.writeAcknowledged('s1', 'x')).toEqual({
     outcome: 'refused',
     reason: 'provider_refused_write'
+  })
+})
+
+it('a post-write error whose sessionId contains a refusal token stays unverifiable and arms no recovery', async () => {
+  // session-input-path throws input-closed AFTER session.write() lands bytes; its message echoes
+  // the sessionId, so an includes() token match would forge a proven refusal and clear ambiguous_at.
+  let recoveriesArmed = 0
+  const inputClosedAfterWrite = acknowledgedAdapter(
+    new Error('Session input closed: pty-invalid_params-7'),
+    {
+      recoverable: true,
+      onArmWriteRecovery: () => {
+        recoveriesArmed += 1
+      }
+    }
+  )
+  expect(
+    await inputClosedAfterWrite.adapter.writeAcknowledged('pty-invalid_params-7', 'protected text')
+  ).toEqual({
+    outcome: 'unverifiable',
+    reason: 'endpoint_write_threw',
+    bytesHandedToTransport: true
+  })
+  // A live daemon answered a per-session error over an intact connection: no reconnect recovery.
+  expect(recoveriesArmed).toBe(0)
+
+  const staleTokenInSessionId = acknowledgedAdapter(
+    new Error('Session input closed: pty-terminal_handle_stale')
+  )
+  expect(
+    await staleTokenInSessionId.adapter.writeAcknowledged('pty-terminal_handle_stale', 'x')
+  ).toEqual({
+    outcome: 'unverifiable',
+    reason: 'endpoint_write_threw',
+    bytesHandedToTransport: true
+  })
+})
+
+it('a structured refusal code proves a zero-byte refusal; a non-refusal code never does', async () => {
+  const structuredStale = acknowledgedAdapter(
+    Object.assign(new Error('write refused before dispatch'), { code: 'terminal_handle_stale' })
+  )
+  expect(
+    await structuredStale.adapter.writeAcknowledged('s1', 'x', { expectedIncarnationId: 'inc-1' })
+  ).toEqual({ outcome: 'refused', reason: 'provider_refused_write' })
+
+  const unknownMethod = acknowledgedAdapter(
+    Object.assign(new Error('the daemon knows no such method'), { code: 'unknown_method' })
+  )
+  expect(await unknownMethod.adapter.writeAcknowledged('s1', 'x')).toEqual({
+    outcome: 'refused',
+    reason: 'provider_refused_write'
+  })
+
+  // A structured code that is not a proven pre-write refusal cannot clear the fence.
+  const postWriteCode = acknowledgedAdapter(
+    Object.assign(new Error('session input closed after write'), { code: 'session_input_closed' })
+  )
+  expect(await postWriteCode.adapter.writeAcknowledged('s1', 'x')).toEqual({
+    outcome: 'unverifiable',
+    reason: 'endpoint_write_threw',
+    bytesHandedToTransport: true
   })
 })

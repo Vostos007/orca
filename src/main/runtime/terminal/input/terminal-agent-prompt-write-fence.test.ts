@@ -397,14 +397,15 @@ it('writes no retry Enter when the fenced recipient is revoked during the resubm
         beforeWriteCalls += 1
         refuseIfRevoked()
         if (beforeWriteCalls === 2) {
-          // Arm on the pre-Enter hook: the reads that follow are the resubmit's main and recheck
-          // holdsPrompt() reads; the recheck one opened the old window between beforeWrite and Enter.
+          // Arm on the pre-Enter hook: the read that follows is the resubmit's single screen read,
+          // which now runs BEFORE the retry's admission hook; the revocation that lands during it
+          // must be caught by that hook instead of an async re-read between the hook and Enter.
           interceptNextRead(
             ctx.internals,
             () => {
               recipientValid = false
             },
-            1
+            0
           )
         }
       },
