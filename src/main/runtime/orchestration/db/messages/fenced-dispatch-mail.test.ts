@@ -161,4 +161,45 @@ describe.skipIf(process.platform !== 'linux')('fenced_dispatch_mail schema migra
       db.close()
     }
   })
+
+  it('rolls back ALTER TABLE atomically if legacy backfill fails mid-migration', () => {
+    const db = new OrchestrationDb(':memory:')
+    try {
+      db.db.exec(`
+        CREATE TABLE fenced_dispatch_mail (
+          operation_id TEXT PRIMARY KEY,
+          message_id TEXT NOT NULL UNIQUE,
+          recipient_key TEXT NOT NULL,
+          actor_issuer TEXT NOT NULL,
+          actor_subject TEXT NOT NULL,
+          actor_label TEXT NOT NULL,
+          body TEXT NOT NULL,
+          offered_at TEXT,
+          acknowledged_at TEXT
+        );
+        INSERT INTO fenced_dispatch_mail
+          (operation_id, message_id, recipient_key, actor_issuer, actor_subject, actor_label, body, offered_at)
+        VALUES ('op-atomic', 'msg-atomic', 'key', 'issuer', 'subject', 'label', 'body', NULL);
+        CREATE TRIGGER fail_backfill BEFORE UPDATE ON fenced_dispatch_mail
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated crash after ALTER');
+        END;
+      `)
+      expect(() => isFencedDispatchMailAmbiguous(db, 'msg-atomic')).toThrow(
+        'simulated crash after ALTER'
+      )
+      // The savepoint rolled back ALTER TABLE too, so ambiguous_at was not left behind unbackfilled.
+      const colAfterAbort = db.db
+        .prepare(
+          "SELECT 1 FROM pragma_table_info('fenced_dispatch_mail') WHERE name = 'ambiguous_at'"
+        )
+        .get()
+      expect(colAfterAbort).toBeUndefined()
+
+      db.db.exec('DROP TRIGGER fail_backfill')
+      expect(isFencedDispatchMailAmbiguous(db, 'msg-atomic')).toBe(true)
+    } finally {
+      db.close()
+    }
+  })
 })

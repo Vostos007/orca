@@ -93,26 +93,41 @@ function ensureFencedDispatchMail(db: OrchestrationDb): void {
   const ambiguousAtAdded = !db.db
     .prepare("SELECT 1 FROM pragma_table_info('fenced_dispatch_mail') WHERE name = 'ambiguous_at'")
     .get()
-  if (ambiguousAtAdded) {
-    db.db.exec('ALTER TABLE fenced_dispatch_mail ADD COLUMN ambiguous_at TEXT')
-  }
-  // Rows pasted under the legacy schema but never offered became ambiguous the moment this
-  // column existed: backfill so their replay fails closed instead of double-pasting.
-  if (
+  const hasPastedAt = Boolean(
     db.db
       .prepare("SELECT 1 FROM pragma_table_info('fenced_dispatch_mail') WHERE name = 'pasted_at'")
       .get()
-  ) {
-    db.db.exec(
-      'UPDATE fenced_dispatch_mail SET ambiguous_at = pasted_at WHERE pasted_at IS NOT NULL AND offered_at IS NULL AND ambiguous_at IS NULL'
-    )
-  } else if (ambiguousAtAdded) {
-    // The base schema kept neither pasted_at nor ambiguous_at, so an unoffered row cannot be told
-    // apart from one whose paste already landed: every unoffered row migrates ambiguous, and its
-    // replay fails closed instead of dispatching the protected mail a second time.
-    db.db.exec(
-      "UPDATE fenced_dispatch_mail SET ambiguous_at = datetime('now') WHERE offered_at IS NULL AND ambiguous_at IS NULL"
-    )
+  )
+  // Run the ALTER TABLE and backfill inside one SQLite savepoint (atomic whether standalone or
+  // nested): a crash between adding ambiguous_at and marking legacy unoffered rows rolls back the
+  // column addition too, so the next startup still runs the full backfill.
+  if (ambiguousAtAdded || hasPastedAt) {
+    db.db.exec('SAVEPOINT migrate_fenced_dispatch_mail_ambiguous_at')
+    try {
+      if (ambiguousAtAdded) {
+        db.db.exec('ALTER TABLE fenced_dispatch_mail ADD COLUMN ambiguous_at TEXT')
+      }
+      if (hasPastedAt) {
+        // Rows pasted under the legacy schema but never offered became ambiguous the moment this
+        // column existed: backfill so their replay fails closed instead of double-pasting.
+        db.db.exec(
+          'UPDATE fenced_dispatch_mail SET ambiguous_at = pasted_at WHERE pasted_at IS NOT NULL AND offered_at IS NULL AND ambiguous_at IS NULL'
+        )
+      } else if (ambiguousAtAdded) {
+        // The base schema kept neither pasted_at nor ambiguous_at, so an unoffered row cannot be
+        // told apart from one whose paste already landed: every unoffered row migrates ambiguous,
+        // and its replay fails closed instead of dispatching the protected mail a second time.
+        db.db.exec(
+          "UPDATE fenced_dispatch_mail SET ambiguous_at = datetime('now') WHERE offered_at IS NULL AND ambiguous_at IS NULL"
+        )
+      }
+      db.db.exec('RELEASE SAVEPOINT migrate_fenced_dispatch_mail_ambiguous_at')
+    } catch (error) {
+      db.db.exec(
+        'ROLLBACK TO SAVEPOINT migrate_fenced_dispatch_mail_ambiguous_at; RELEASE SAVEPOINT migrate_fenced_dispatch_mail_ambiguous_at'
+      )
+      throw error
+    }
   }
 }
 

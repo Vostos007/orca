@@ -310,22 +310,22 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
     if (typedAt !== null && typedAt >= pastedAt) {
       return 'terminal-input'
     }
-    // A screen this gate cannot read synchronously is an unknown state, not a dialog-free one:
-    // fail closed, like the retry Enter gate, instead of answering an unseen dialog.
-    let screen: { lines: string[]; draft?: string } | null
-    if (this.providerSnapshotPreferredPtys.has(ptyId)) {
-      screen = this.readCurrentProviderVisibleState(ptyId)
-    } else {
-      const state = this.readWholeScreenModel(ptyId)
-      screen = state ? projectTerminalVisibleLines(state.emulator) : null
-    }
-    if (screen === null) {
-      return 'agent-interactive-prompt'
-    }
-    return (
-      readSubmitHoldOnScreen(screen, briefDrafts) ??
-      this.readAgentPromptPermissionHold(handle, ptyId, permissionBaseline, currentActivity)
-    )
+    // Missing or lagging local screen state fails closed instead of answering an unseen dialog.
+    const state = this.providerSnapshotPreferredPtys.has(ptyId)
+      ? null
+      : this.readWholeScreenModel(ptyId)
+    const screen = this.providerSnapshotPreferredPtys.has(ptyId)
+      ? this.readCurrentProviderVisibleState(ptyId)
+      : state &&
+          state.unrepaintedReflowGrid === undefined &&
+          !state.emulator.isSynchronizedOutput &&
+          state.outputSequence >= this.getPtyOutputSequence(ptyId)
+        ? projectTerminalVisibleLines(state.emulator)
+        : null
+    return screen === null
+      ? 'agent-interactive-prompt'
+      : (readSubmitHoldOnScreen(screen, briefDrafts) ??
+          this.readAgentPromptPermissionHold(handle, ptyId, permissionBaseline, currentActivity))
   }
 
   private readAgentPromptPermissionHold(

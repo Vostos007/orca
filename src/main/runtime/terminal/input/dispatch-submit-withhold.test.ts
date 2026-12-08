@@ -31,8 +31,10 @@ it.each([
             queueMicrotask(() => runtime.onPtyData('pty-1', DIALOG, ++seq))
           }
           if (input !== null) {
-            // After the write returns, so it lands after the paste was recorded.
-            queueMicrotask(() => runtime.terminalRunFacts.recordInput('pty-1', 'driving', input))
+            // After the write returns and pastedAt is recorded, so competing input lands after paste.
+            queueMicrotask(() =>
+              queueMicrotask(() => runtime.terminalRunFacts.recordInput('pty-1', 'driving', input))
+            )
           }
         }
         return true
@@ -167,6 +169,66 @@ it('writes the plain first Enter synchronously after the final check, with zero 
     // even for a null settlement and yielded here first, letting state go stale before Enter.
     expect(order[enterIndex - 1]).toBe('recheck')
     expect(order[enterIndex + 1]).toBe('microtask-yield')
+  } finally {
+    await runtime.onPtyExit('pty-1', 0)
+  }
+})
+
+it('does not treat an orchestration paste write itself as competing user input that blocks Enter', async () => {
+  const writes: string[] = []
+  let runtimeRef: OrcaRuntimeService | null = null
+  const { runtime, handle } = setupCodexWorkerPty((data) => {
+    writes.push(data)
+    // Real PTY write-operations records orchestration writes synchronously with their inputKind.
+    runtimeRef?.terminalRunFacts.recordInput('pty-1', 'orchestration', data)
+    return true
+  })
+  runtimeRef = runtime
+  try {
+    const sent = await runtime.sendTerminalAgentPrompt(handle, 'Carry out the task. '.repeat(100), {
+      inputKind: 'orchestration',
+      acceptQueued: true,
+      observationTimeoutMs: 0,
+      requestId: 'req-orchestration-self-paste',
+      withholdSubmitOnDialog: true
+    })
+    expect(writes.includes('\r')).toBe(true)
+    expect(sent.prompt?.submit).toMatchObject({ enteredAt: expect.any(Number) })
+  } finally {
+    await runtime.onPtyExit('pty-1', 0)
+  }
+})
+
+it('withholds the first Enter when the local screen model lags behind newer PTY bytes', async () => {
+  const writes: string[] = []
+  const { runtime, handle } = setupCodexWorkerPty((data) => {
+    writes.push(data)
+    return true
+  })
+  try {
+    let beforeWriteCalls = 0
+    const sent = await runtime.sendTerminalAgentPrompt(handle, 'Carry out the task. '.repeat(100), {
+      inputKind: 'orchestration',
+      acceptQueued: true,
+      observationTimeoutMs: 0,
+      requestId: 'req-lagging-screen',
+      withholdSubmitOnDialog: true,
+      beforeWrite: () => {
+        beforeWriteCalls += 1
+        if (beforeWriteCalls === 2) {
+          // Newer PTY bytes arrived than the emulator has applied (outputSequence < receivedSeq).
+          // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: private output sequence bump simulates unapplied PTY bytes.
+          const internals = runtime as unknown as {
+            getPtyOutputSequence: (ptyId: string) => number
+          }
+          const orig = internals.getPtyOutputSequence.bind(runtime)
+          internals.getPtyOutputSequence = (id: string) => orig(id) + 1
+        }
+      }
+    })
+    expect(writes.some((data) => data.includes('Carry out the task.'))).toBe(true)
+    expect(writes.includes('\r')).toBe(false)
+    expect(sent.prompt?.submit).toMatchObject({ withheldFor: 'agent-interactive-prompt' })
   } finally {
     await runtime.onPtyExit('pty-1', 0)
   }

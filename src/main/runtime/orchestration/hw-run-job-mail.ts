@@ -72,7 +72,7 @@ export function createHwRunJobMail(runtime: OrcaRuntimeService) {
       handle,
       `\nProtected message from Alfredo (act on it; answer it in your report):\n${body}\n`,
       {
-        inputKind: 'driving',
+        inputKind: 'orchestration',
         // Both fields enable queued acceptance while the worker is mid-turn.
         acceptQueued: true,
         requestId: randomUUID(),
