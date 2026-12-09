@@ -16,10 +16,11 @@ export function deliverTerminalQueryReplyPayload(
   if (!replies || !replies.every(needsCookedEchoSafeQueryReply)) {
     return false
   }
-  let accepted = false
+  let allAccepted = replies.length > 0
   for (const reply of replies) {
-    accepted =
-      (suppressOscColorReplies && isOscColorQueryReply(reply)) || delivery.answer(reply) || accepted
+    const accepted =
+      (suppressOscColorReplies && isOscColorQueryReply(reply)) || delivery.answer(reply)
+    allAccepted = allAccepted && accepted
   }
-  return accepted
+  return allAccepted
 }

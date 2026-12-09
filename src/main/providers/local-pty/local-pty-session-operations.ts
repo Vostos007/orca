@@ -35,8 +35,7 @@ export function writeLocalPty(id: string, data: string): boolean {
   if (!proc) {
     return false
   }
-  proc.write(data)
-  return true
+  return (proc.write(data) as boolean | void) !== false
 }
 
 export function resizeLocalPty(id: string, cols: number, rows: number): void {
