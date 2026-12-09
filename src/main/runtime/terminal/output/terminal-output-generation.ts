@@ -261,8 +261,14 @@ export abstract class OrcaRuntimeWithRecordAgentPromptLifecycleState extends Orc
       // Why: bytes can cross the control/stream sockets around attach. Until a
       // full renderer/provider snapshot is available, a partial model is unsafe.
       this.providerSnapshotPreferredPtys.add(ptyId)
+      this.providerVisibleEpochByPtyId.set(
+        ptyId,
+        (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) + 1
+      )
       this.providerVisibleStateByPtyId.delete(ptyId)
       this.providerVisibleRetryAtByPtyId.delete(ptyId)
+      this.providerVisibleStateReadsByPtyId.delete(ptyId)
+      this.providerBufferAcquisitionsByPtyId.delete(ptyId)
     } else if (providerSequence.generation === 'reset') {
       this.providerSnapshotPreferredPtys.delete(ptyId)
     }

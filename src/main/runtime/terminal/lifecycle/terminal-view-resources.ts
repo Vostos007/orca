@@ -165,6 +165,7 @@ export abstract class OrcaRuntimeWithFitOverrideListeners extends OrcaRuntimeWit
   >()
 
   protected providerVisibleStateByPtyId = new Map<string, RuntimeVisibleTerminalState>()
+  protected providerVisibleEpochByPtyId = new Map<string, number>()
 
   protected providerVisibleStateReadsByPtyId = new Map<
     string,
@@ -181,6 +182,7 @@ export abstract class OrcaRuntimeWithFitOverrideListeners extends OrcaRuntimeWit
   /** Forgets the provider frame facts of a PTY whose screen restarts or ends. */
   protected forgetProviderVisibleState(ptyId: string): void {
     this.providerVisibleStateByPtyId.delete(ptyId)
+    this.providerVisibleEpochByPtyId.delete(ptyId)
     this.providerVisibleRetryAtByPtyId.delete(ptyId)
     this.restoredAgentDialogRuledOutPtys.delete(ptyId)
   }

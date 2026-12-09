@@ -99,42 +99,52 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
       : null
   }
 
+  private isProviderCaptureCurrent(ptyId: string, generation: number, epoch: number): boolean {
+    return (
+      this.getPtyLifecycleGeneration(ptyId) === generation &&
+      (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) === epoch
+    )
+  }
+
   /** Asks the provider for its current frame and caches it; null while it cannot give one now. */
   protected async captureProviderVisibleState(
     ptyId: string
   ): Promise<RuntimeVisibleTerminalState | null> {
     const generation = this.getPtyLifecycleGeneration(ptyId)
+    const epoch = this.providerVisibleEpochByPtyId.get(ptyId) ?? 0
     if ((this.providerVisibleRetryAtByPtyId.get(ptyId) ?? 0) > Date.now()) {
       return null
     }
-
     const { snapshot, late } = await this.awaitProviderTerminalBuffer(
       ptyId,
       { scrollbackRows: 0, visibleProjection: true },
       { timeoutMs: VISIBLE_TERMINAL_SNAPSHOT_TIMEOUT_MS }
     )
-    if (late && this.ptyLifecycleGenerationById.get(ptyId) === generation) {
+    if (late && this.isProviderCaptureCurrent(ptyId, generation, epoch)) {
       // Why: later reads must not re-await a slow capture; its frame lands in the cache instead.
       this.providerVisibleRetryAtByPtyId.set(ptyId, Number.POSITIVE_INFINITY)
       void late
-        .then((landed) => {
-          if (this.ptyLifecycleGenerationById.get(ptyId) !== generation) {
-            return
-          }
-          return this.adoptProviderVisibleSnapshot(ptyId, generation, landed)
-        })
+        .then((landed) =>
+          this.isProviderCaptureCurrent(ptyId, generation, epoch)
+            ? this.adoptProviderVisibleSnapshot(ptyId, generation, landed, epoch)
+            : null
+        )
         .catch(() => {})
       return null
     }
-    return this.adoptProviderVisibleSnapshot(ptyId, generation, snapshot)
+    return this.adoptProviderVisibleSnapshot(ptyId, generation, snapshot, epoch)
   }
 
   private async adoptProviderVisibleSnapshot(
     ptyId: string,
     generation: number,
-    snapshot: PtyProviderBufferSnapshot | null
+    snapshot: PtyProviderBufferSnapshot | null,
+    epoch: number
   ): Promise<RuntimeVisibleTerminalState | null> {
-    if (!snapshot || this.getPtyLifecycleGeneration(ptyId) !== generation) {
+    if (!this.isProviderCaptureCurrent(ptyId, generation, epoch)) {
+      return null
+    }
+    if (!snapshot) {
       this.providerVisibleRetryAtByPtyId.set(ptyId, Date.now() + VISIBLE_TERMINAL_SNAPSHOT_RETRY_MS)
       return null
     }
@@ -152,7 +162,7 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
     }
     const projection = snapshot.visibleProjection ?? (await this.parseVisibleSnapshot(snapshot))
     if (
-      this.getPtyLifecycleGeneration(ptyId) !== generation ||
+      !this.isProviderCaptureCurrent(ptyId, generation, epoch) ||
       this.getPtyOutputSequence(ptyId) > snapshot.seq
     ) {
       return null
