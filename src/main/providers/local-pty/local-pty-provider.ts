@@ -7,6 +7,7 @@ import type { PtySpawnResult } from '../pty/spawn-result'
 import {
   WRITE_ACCEPTED,
   writeRefused,
+  writeUnverifiable,
   type WriteSettlement
 } from '../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 import {
@@ -81,9 +82,14 @@ export class LocalPtyProvider implements IPtyProvider {
     return writeLocalPty(id, data)
   }
 
-  // In-process node-pty owns the write endpoint; its synchronous answer settles delivery.
+  // In-process node-pty owns the write endpoint; only a missing session proves zero bytes left.
   writeWithSettlement(id: string, data: string): WriteSettlement {
-    return writeLocalPty(id, data) ? WRITE_ACCEPTED : writeRefused('provider_refused_write')
+    if (!ptyProcesses.has(id)) {
+      return writeRefused('provider_refused_write')
+    }
+    return writeLocalPty(id, data)
+      ? WRITE_ACCEPTED
+      : writeUnverifiable('endpoint_write_threw', true)
   }
 
   // Same-process writes are their own acknowledgement; the incarnation fence still guards a replaced session.

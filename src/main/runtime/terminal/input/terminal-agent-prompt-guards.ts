@@ -313,7 +313,7 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
       providerInMainBuffer:
         this.providerModeTrackersByPtyId.get(ptyId)?.isAlternateScreen === false,
       readProviderCached: () => this.readCurrentProviderVisibleState(ptyId),
-      readWholeScreenModel: () => this.readWholeScreenModel(ptyId),
+      readWholeScreenModel: () => this.readWholeScreenModel(ptyId, true),
       outputSequence: this.getPtyOutputSequence(ptyId)
     })
     return screen === null

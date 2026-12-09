@@ -274,19 +274,19 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
     }
   }
 
-  protected readWholeScreenModel(ptyId: string | null | undefined): RuntimeHeadlessTerminal | null {
-    if (!ptyId) {
-      return null
-    }
-    const state = this.headlessTerminals.get(ptyId)
-    if (
-      !state ||
-      this.providerSnapshotPreferredPtys.has(ptyId) ||
-      this.headlessHydrationState.get(ptyId) === 'pending'
-    ) {
-      return null
-    }
-    return state
+  protected readWholeScreenModel(
+    ptyId: string | null | undefined,
+    allowProviderMainBuffer = false
+  ): RuntimeHeadlessTerminal | null {
+    const state = ptyId ? this.headlessTerminals.get(ptyId) : undefined
+    const providerOk =
+      !ptyId ||
+      !this.providerSnapshotPreferredPtys.has(ptyId) ||
+      (allowProviderMainBuffer &&
+        this.providerModeTrackersByPtyId.get(ptyId)?.isAlternateScreen === false)
+    return ptyId && state && providerOk && this.headlessHydrationState.get(ptyId) !== 'pending'
+      ? state
+      : null
   }
 
   protected async parseVisibleSnapshot(snapshot: {
