@@ -202,22 +202,21 @@ export abstract class OrcaRuntimeWithSerializeMainTerminalBuffer extends OrcaRun
     const dims = size ?? this.getTerminalSize(ptyId) ?? { cols: 80, rows: 24 }
     const state = this.createPtyHeadlessTerminalState(ptyId, dims)
     const seededSequence = this.getPtyOutputSequence(ptyId)
+    const epoch = this.getProviderVisibleEpoch(ptyId)
     this.headlessTerminals.set(ptyId, state)
     this.recordOsc7MetadataForPty(ptyId, data)
     this.recordRecentPtyOutput(ptyId, data)
+    const isStale = (): boolean =>
+      this.headlessTerminals.get(ptyId) !== state || this.getProviderVisibleEpoch(ptyId) !== epoch
     state.writeChain = state.writeChain
       .then(async () => {
-        const epoch = this.getProviderVisibleEpoch(ptyId)
-        if (this.headlessTerminals.get(ptyId) !== state) {
+        if (isStale()) {
           return
         }
         // Why: seed writes never set forwardQueryReplies — the main-side
         // replay guard. A snapshot containing old queries must answer no one.
         await state.emulator.write(data)
-        if (
-          this.headlessTerminals.get(ptyId) !== state ||
-          this.getProviderVisibleEpoch(ptyId) !== epoch
-        ) {
+        if (isStale()) {
           return
         }
         // Why only now: a reader comparing sequences must not take the unseeded grid as current.
@@ -225,10 +224,7 @@ export abstract class OrcaRuntimeWithSerializeMainTerminalBuffer extends OrcaRun
         // Replay kitty flags after seed data for deterministic parsing; both must remain silent to historical queries.
         if (typeof metadata.kittyKeyboardFlags === 'number') {
           await state.emulator.applyKittyKeyboardFlags(metadata.kittyKeyboardFlags)
-          if (
-            this.headlessTerminals.get(ptyId) !== state ||
-            this.getProviderVisibleEpoch(ptyId) !== epoch
-          ) {
+          if (isStale()) {
             return
           }
         }
