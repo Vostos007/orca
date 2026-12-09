@@ -160,9 +160,23 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
         // Zero awaits from here to the write dispatch: PTY state, admission and recipients rechecked synchronously.
         assertWritable(admissionSignal)
         permission.assertSafe()
+        if (
+          options.withholdSubmitOnDialog === true &&
+          options.acknowledgeWrite === true &&
+          this.readAgentPromptSubmitHoldNow(
+            handle,
+            ptyId,
+            permissionBaseline,
+            [],
+            Number.POSITIVE_INFINITY
+          ) !== null
+        ) {
+          throw new Error('agent_prompt_blocked')
+        }
         options.recheckBeforeWrite?.()
         options.onBeforeFirstWrite?.()
         firstWriteDispatched = true
+        const pasteDispatchedAt = Date.now()
         await this.writeAgentPromptInput(
           ptyId,
           initialWrite,
@@ -196,7 +210,7 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
             handle,
             ptyId,
             { ...options, promptForSchedule: activeWrite.prompt },
-            { permissionBaseline, pastedAt, signal: deliverySignal }
+            { permissionBaseline, pastedAt: pasteDispatchedAt, signal: deliverySignal }
           )
           withheldFor = submitGuard.held
           checkSubmitHoldNow = submitGuard.checkNow
@@ -235,7 +249,10 @@ export abstract class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntim
           }
         }
       } catch (error) {
-        if (stagedFilePath && (pastedAt === 0 || lifecycleSignal.aborted)) {
+        if (
+          stagedFilePath &&
+          (!firstWriteDispatched || firstWriteProvenRefused || lifecycleSignal.aborted)
+        ) {
           void this.windowsAntigravityPromptFiles.discardFile(stagedFilePath)
         }
         this.assertAgentPromptGeneration(ptyId, generation)

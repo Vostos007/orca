@@ -31,10 +31,8 @@ it.each([
             queueMicrotask(() => runtime.onPtyData('pty-1', DIALOG, ++seq))
           }
           if (input !== null) {
-            // After the write returns and pastedAt is recorded, so competing input lands after paste.
-            queueMicrotask(() =>
-              queueMicrotask(() => runtime.terminalRunFacts.recordInput('pty-1', 'driving', input))
-            )
+            // Right after the write dispatches (before ACK resolves), so competing input lands in-flight.
+            queueMicrotask(() => runtime.terminalRunFacts.recordInput('pty-1', 'driving', input))
           }
         }
         return true
@@ -229,6 +227,37 @@ it('withholds the first Enter when the local screen model lags behind newer PTY 
     expect(writes.some((data) => data.includes('Carry out the task.'))).toBe(true)
     expect(writes.includes('\r')).toBe(false)
     expect(sent.prompt?.submit).toMatchObject({ withheldFor: 'agent-interactive-prompt' })
+  } finally {
+    await runtime.onPtyExit('pty-1', 0)
+  }
+})
+
+it('blocks body paste when the screen lags behind newer PTY bytes during the first beforeWrite hook', async () => {
+  const writes: string[] = []
+  const { runtime, handle } = setupCodexWorkerPty((data) => {
+    writes.push(data)
+    return true
+  })
+  try {
+    await expect(
+      runtime.sendTerminalAgentPrompt(handle, 'Protected body', {
+        inputKind: 'orchestration',
+        acceptQueued: true,
+        observationTimeoutMs: 0,
+        requestId: 'req-pre-body-lag',
+        acknowledgeWrite: true,
+        withholdSubmitOnDialog: true,
+        beforeWrite: () => {
+          // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: private output sequence bump simulates unapplied PTY bytes during the pre-body hook.
+          const internals = runtime as unknown as {
+            getPtyOutputSequence: (ptyId: string) => number
+          }
+          const orig = internals.getPtyOutputSequence.bind(runtime)
+          internals.getPtyOutputSequence = (id: string) => orig(id) + 1
+        }
+      })
+    ).rejects.toThrow('agent_prompt_blocked')
+    expect(writes).toEqual([])
   } finally {
     await runtime.onPtyExit('pty-1', 0)
   }

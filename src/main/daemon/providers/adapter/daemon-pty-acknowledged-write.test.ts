@@ -5,6 +5,7 @@ import {
   DaemonProtocolError,
   SessionNotFoundError
 } from '../../protocol/daemon-errors'
+import { FENCED_WRITE_PROTOCOL_VERSION } from '../../protocol/daemon-protocol-version'
 import { WRITE_ACCEPTED } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 
 type WriteRequestPayload = { sessionId: string; data: string; expectedIncarnationId?: string }
@@ -200,4 +201,14 @@ it('a structured refusal code proves a zero-byte refusal; a non-refusal code nev
     reason: 'endpoint_write_threw',
     bytesHandedToTransport: true
   })
+})
+
+it('refuses fenced writes before dispatch when connected to a surviving v73 daemon', async () => {
+  const { adapter, requests } = acknowledgedAdapter(null)
+  Object.assign(adapter, { protocolVersion: FENCED_WRITE_PROTOCOL_VERSION - 1 })
+  expect(
+    await adapter.writeAcknowledged('s1', 'protected text', { expectedIncarnationId: 'inc-1' })
+  ).toEqual({ outcome: 'refused', reason: 'provider_refused_write' })
+  // Zero RPCs leave the client, so the mailbox fence clears cleanly and can retry after upgrade.
+  expect(requests).toEqual([])
 })

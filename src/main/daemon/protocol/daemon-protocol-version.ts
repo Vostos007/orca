@@ -1,4 +1,5 @@
 // Why: daemons survive app updates, so wire behavior must be version-gated.
+// v74 adds write_fenced RPC and structured errorCode on pre-write refusals.
 // v73 sends openWorkTracked on relayAttach so flagless older daemons are treated as untracked.
 // v72 cancels evicted Pi extension_ui dialogs while detached and parses JSON-string roster statusText.
 // v71 adds Pi extension_ui_request/extension_ui_response dialog hold/release (`providerRelayTypedDialogs`).
@@ -31,7 +32,8 @@
 // v43 dropped it with the revert); v41 stages long startup commands as sourced scripts; v40 rolled
 // the #25130/#24636 shell-wrapper changes and the wider agent list into a fresh daemon; older owners
 // stay attachable.
-export const PROTOCOL_VERSION = 73
+export const PROTOCOL_VERSION = 74
+export const FENCED_WRITE_PROTOCOL_VERSION = 74
 export const RUST_PTY_HANDOVER_PROTOCOL_VERSION = 69
 export const IDLE_FENCED_TERMINATION_PROTOCOL_VERSION = 67
 export const REPAINT_REQUEST_PROTOCOL_VERSION = 60

@@ -69,7 +69,7 @@ export class RustPtyRpcChannel {
         )
       }
       this.flushQueue()
-      return
+      throw new Error('pty_write_queue_saturated')
     }
     for (let offset = 0; offset < bytes.length; offset += MAX_WRITE_CHUNK_BYTES) {
       const slice = bytes.subarray(offset, Math.min(bytes.length, offset + MAX_WRITE_CHUNK_BYTES))

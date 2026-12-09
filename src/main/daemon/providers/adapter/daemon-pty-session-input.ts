@@ -1,6 +1,7 @@
 import { DaemonPtySessionSpawn } from './daemon-pty-session-spawn'
 import { PtyWriteUnavailableError } from '../../../providers/pty/write-unavailable-error'
 import { DaemonConnectionLostError, DaemonRequestTimeoutError } from '../../protocol/daemon-errors'
+import { FENCED_WRITE_PROTOCOL_VERSION } from '../../protocol/daemon-protocol-version'
 import {
   WRITE_ACCEPTED,
   writeRefused,
@@ -82,6 +83,12 @@ export abstract class DaemonPtySessionInput extends DaemonPtySessionSpawn {
     options?: { expectedIncarnationId?: string }
   ): Promise<WriteSettlement> {
     if (this.inputClosedIncarnations.isClosed(id, this.ptyInventory.currentIncarnation(id))) {
+      return writeRefused('provider_refused_write')
+    }
+    if (
+      options?.expectedIncarnationId !== undefined &&
+      this.protocolVersion < FENCED_WRITE_PROTOCOL_VERSION
+    ) {
       return writeRefused('provider_refused_write')
     }
     let recoverable: boolean
