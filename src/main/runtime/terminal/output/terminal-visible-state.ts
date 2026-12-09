@@ -87,17 +87,14 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
     if (cached) {
       return cached
     }
-    const trackedMode = this.providerModeTrackersByPtyId.get(ptyId)
-    if (trackedMode && !trackedMode.isAlternateScreen) {
+    const hydratedMain =
+      this.providerModeTrackersByPtyId.get(ptyId)?.isAlternateScreen === false &&
+      this.headlessHydrationState.get(ptyId) === 'done'
+    if (hydratedMain) {
       const headlessState = await this.readHeadlessVisibleTerminalState(ptyId)
       return headlessState
         ? { ...headlessState, isAlternateScreen: false }
-        : {
-            lines: [],
-            isAlternateScreen: false,
-            sequence: outputSequence,
-            generation
-          }
+        : { lines: [], isAlternateScreen: false, sequence: outputSequence, generation }
     }
     return this.captureProviderVisibleState(ptyId)
   }
