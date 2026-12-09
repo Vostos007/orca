@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, rm, rmdir } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, rmdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { checkpoint, syncDirectory } from './deployment-checkpoint.mjs'
 import {
   createDesktopAdapter,
   createServerAdapter,
@@ -11,32 +12,6 @@ import {
 
 const USAGE =
   'Usage: node coordinated-deployment.mjs <prepare|cutover> <config.json> <deployment-id> <version>'
-
-async function syncDirectory(path) {
-  const directory = await open(path, 'r')
-  try {
-    await directory.sync()
-  } finally {
-    await directory.close()
-  }
-}
-
-async function checkpoint(path, value) {
-  const temporary = `${path}.${randomUUID()}.tmp`
-  try {
-    const file = await open(temporary, 'wx', 0o600)
-    try {
-      await file.writeFile(`${JSON.stringify(value, null, 2)}\n`)
-      await file.sync()
-    } finally {
-      await file.close()
-    }
-    await rename(temporary, path)
-    await syncDirectory(dirname(path))
-  } finally {
-    await rm(temporary, { force: true })
-  }
-}
 
 async function requireRehearsals(path, record, target) {
   const evidence = JSON.parse(await readFile(path, 'utf8'))
