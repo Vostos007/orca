@@ -310,10 +310,8 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
     }
     const screen = readSyncPromptGuardScreen({
       preferProvider: this.providerSnapshotPreferredPtys.has(ptyId),
-      providerInMainBuffer:
-        this.providerModeTrackersByPtyId.get(ptyId)?.isAlternateScreen === false,
       readProviderCached: () => this.readCurrentProviderVisibleState(ptyId),
-      readWholeScreenModel: () => this.readWholeScreenModel(ptyId, true),
+      readWholeScreenModel: () => this.readWholeScreenModel(ptyId),
       outputSequence: this.getPtyOutputSequence(ptyId)
     })
     return screen === null

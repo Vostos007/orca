@@ -150,11 +150,7 @@ export abstract class OrcaRuntimeWithMaybeHydrateHeadlessFromRenderer extends Or
         // writeChain that this catch-arm leaves intact.
       } finally {
         if (this.headlessTerminals.get(ptyId) === state) {
-          if (seeded) {
-            this.headlessHydrationState.set(ptyId, 'done')
-          } else {
-            this.headlessHydrationState.delete(ptyId)
-          }
+          this.headlessHydrationState.set(ptyId, 'done')
         }
       }
     })

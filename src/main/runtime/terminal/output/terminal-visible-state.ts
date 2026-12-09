@@ -81,20 +81,9 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
       return this.readHeadlessVisibleTerminalState(ptyId)
     }
 
-    const generation = this.getPtyLifecycleGeneration(ptyId)
-    const outputSequence = this.getPtyOutputSequence(ptyId)
     const cached = this.readCurrentProviderVisibleState(ptyId)
     if (cached) {
       return cached
-    }
-    const hydratedMain =
-      this.providerModeTrackersByPtyId.get(ptyId)?.isAlternateScreen === false &&
-      this.headlessHydrationState.get(ptyId) === 'done'
-    if (hydratedMain) {
-      const headlessState = await this.readHeadlessVisibleTerminalState(ptyId)
-      return headlessState
-        ? { ...headlessState, isAlternateScreen: false }
-        : { lines: [], isAlternateScreen: false, sequence: outputSequence, generation }
     }
     return this.captureProviderVisibleState(ptyId)
   }
@@ -271,19 +260,19 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
     }
   }
 
-  protected readWholeScreenModel(
-    ptyId: string | null | undefined,
-    allowProviderMainBuffer = false
-  ): RuntimeHeadlessTerminal | null {
-    const state = ptyId ? this.headlessTerminals.get(ptyId) : undefined
-    const preferProvider = ptyId ? this.providerSnapshotPreferredPtys.has(ptyId) : false
-    const providerMainBuffer =
-      preferProvider &&
-      allowProviderMainBuffer &&
-      this.providerModeTrackersByPtyId.get(ptyId ?? '')?.isAlternateScreen === false
-    const hydration = ptyId ? this.headlessHydrationState.get(ptyId) : undefined
-    const hydrated = providerMainBuffer ? hydration === 'done' : hydration !== 'pending'
-    return state && (!preferProvider || providerMainBuffer) && hydrated ? state : null
+  protected readWholeScreenModel(ptyId: string | null | undefined): RuntimeHeadlessTerminal | null {
+    if (!ptyId) {
+      return null
+    }
+    const state = this.headlessTerminals.get(ptyId)
+    if (
+      !state ||
+      this.providerSnapshotPreferredPtys.has(ptyId) ||
+      this.headlessHydrationState.get(ptyId) === 'pending'
+    ) {
+      return null
+    }
+    return state
   }
 
   protected async parseVisibleSnapshot(snapshot: {

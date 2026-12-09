@@ -13,7 +13,6 @@ export type SyncPromptGuardHeadlessState = {
 export type SyncPromptGuardScreenHost = {
   readProviderCached: () => SyncPromptGuardScreen | null
   preferProvider: boolean
-  providerInMainBuffer: boolean
   readWholeScreenModel: () => SyncPromptGuardHeadlessState | null
   outputSequence: number
 }
@@ -22,12 +21,8 @@ export type SyncPromptGuardScreenHost = {
 export function readSyncPromptGuardScreen(
   host: SyncPromptGuardScreenHost
 ): SyncPromptGuardScreen | null {
-  const cached = host.preferProvider ? host.readProviderCached() : null
-  if (cached !== null) {
-    return cached
-  }
-  if (host.preferProvider && !host.providerInMainBuffer) {
-    return null
+  if (host.preferProvider) {
+    return host.readProviderCached()
   }
   const state = host.readWholeScreenModel()
   if (
