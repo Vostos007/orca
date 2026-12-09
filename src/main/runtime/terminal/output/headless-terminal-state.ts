@@ -135,15 +135,22 @@ export abstract class OrcaRuntimeWithCreatePtyHeadlessTerminalState extends Orca
     const state = this.createPtyHeadlessTerminalState(ptyId, dims)
     this.headlessTerminals.set(ptyId, state)
     const generation = this.getPtyLifecycleGeneration(ptyId)
+    const epoch = this.providerVisibleEpochByPtyId.get(ptyId) ?? 0
     let seedTimedOut = false
     let seeded = false
     state.writeChain = state.writeChain
       .then(async () => {
-        if (this.headlessTerminals.get(ptyId) !== state) {
+        if (
+          this.headlessTerminals.get(ptyId) !== state ||
+          (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) !== epoch
+        ) {
           return
         }
         const { snapshot, late } = await this.awaitProviderTerminalBuffer(ptyId)
-        if (this.headlessTerminals.get(ptyId) !== state) {
+        if (
+          this.headlessTerminals.get(ptyId) !== state ||
+          (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) !== epoch
+        ) {
           return
         }
         if (!snapshot) {
@@ -151,7 +158,8 @@ export abstract class OrcaRuntimeWithCreatePtyHeadlessTerminalState extends Orca
           void late?.then((landed) => {
             if (
               this.headlessTerminals.get(ptyId) !== state ||
-              this.getPtyLifecycleGeneration(ptyId) !== generation
+              this.ptyLifecycleGenerationById.get(ptyId) !== generation ||
+              (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) !== epoch
             ) {
               return
             }
@@ -175,7 +183,10 @@ export abstract class OrcaRuntimeWithCreatePtyHeadlessTerminalState extends Orca
           this.recordOsc7MetadataForPty(ptyId, data)
         }
         await state.emulator.write(data)
-        if (this.headlessTerminals.get(ptyId) !== state) {
+        if (
+          this.headlessTerminals.get(ptyId) !== state ||
+          (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) !== epoch
+        ) {
           return
         }
         if (snapshot.cwd !== undefined) {
@@ -200,6 +211,7 @@ export abstract class OrcaRuntimeWithCreatePtyHeadlessTerminalState extends Orca
         // An unseeded model stays partial, so readers keep preferring the provider; a retry also dropped the bytes its predecessor held.
         if (
           this.headlessTerminals.get(ptyId) === state &&
+          (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) === epoch &&
           (seeded || (retryLateSeed && !seedTimedOut))
         ) {
           this.providerSnapshotPreferredPtys.delete(ptyId)

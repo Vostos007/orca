@@ -55,9 +55,7 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
       : preview
   }
 
-  protected async readVisibleTerminalState(
-    ptyId: string
-  ): Promise<RuntimeVisibleTerminalState | null> {
+  protected readVisibleTerminalState(ptyId: string): Promise<RuntimeVisibleTerminalState | null> {
     const generation = this.getPtyLifecycleGeneration(ptyId)
     const epoch = this.providerVisibleEpochByPtyId.get(ptyId) ?? 0
     const pending = this.providerVisibleStateReadsByPtyId.get(ptyId)
