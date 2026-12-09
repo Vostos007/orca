@@ -70,9 +70,9 @@ export type SubprocessHandle = {
   readForegroundGroupAsync?: () => Promise<number | null | undefined>
   /** POSIX slave path for reading line discipline; absent for ConPTY. */
   slavePath?: string
-  write(data: string): void
+  write(data: string): boolean | void
   /** Atomic foreground-PGID-fenced write for POSIX terminal query replies. */
-  fencedWrite?(expectedFgPgid: number, data: string): void
+  fencedWrite?(expectedFgPgid: number, data: string): boolean | void
   /** True once writes can no longer reach the PTY while the child may still be running. */
   isInputClosed?(): boolean
   /** Fires once when input closes for a reason other than child exit. */

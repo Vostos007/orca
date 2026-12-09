@@ -1,4 +1,3 @@
-import { writeSubprocessBestEffort } from '../pty-subprocess/subprocess-write-error'
 import type { PosixIdlePtyGuard } from '../../pty/process-retirement/idle-pty-teardown-refusal'
 import { createSessionInitialOutput } from './session-initial-output'
 import { normalizeResizePtySize } from '../protocol/daemon-pty-size'
@@ -138,7 +137,9 @@ export class Session extends SessionProcessInspection {
       this.focusReport.observeInput(data, this.recoveryBarrier.focusReportingArming)
       this.shellReady.observeTypedInput(data)
       this.producerPause.noteInput(data)
-      this.writeInput(data)
+      if (!this.writeInput(data)) {
+        throw new Error('pty_write_not_accepted')
+      }
     }
   }
 
@@ -149,7 +150,7 @@ export class Session extends SessionProcessInspection {
     }
     const focusOut = this.focusReport.takeFocusLoss(this.recoveryBarrier.focusReportingArming)
     if (focusOut) {
-      writeSubprocessBestEffort(() => this.subprocess.write(focusOut))
+      this.subprocess.write(focusOut)
     }
   }
 

@@ -37,9 +37,9 @@ export class PtyStartupReplyDelivery {
   /** Why a clock and not a timer: a timer per PTY for the whole session would outlive its use. */
   constructor(
     private readonly ownerBackend: PtyOwnerBackend,
-    private readonly writeProvider: (data: string) => void,
+    private readonly writeProvider: (data: string) => boolean | void,
     private readonly startupWindowEndsAt: number,
-    private readonly fencedWriteProvider?: (expectedFgPgid: number, data: string) => void,
+    private readonly fencedWriteProvider?: (expectedFgPgid: number, data: string) => boolean | void,
     private readonly readForegroundGroup?: PtyForegroundGroupReader
   ) {}
 
@@ -67,10 +67,12 @@ export class PtyStartupReplyDelivery {
     try {
       const fgPgid =
         source === 'owner' && this.fencedWriteProvider ? this.readForegroundGroup?.() : undefined
-      if (typeof fgPgid === 'number' && fgPgid > 0 && this.fencedWriteProvider) {
-        this.fencedWriteProvider(fgPgid, reply)
-      } else {
-        this.writeProvider(reply)
+      const written: boolean | void =
+        typeof fgPgid === 'number' && fgPgid > 0 && this.fencedWriteProvider
+          ? this.fencedWriteProvider(fgPgid, reply)
+          : this.writeProvider(reply)
+      if (written === false) {
+        throw new Error('pty_write_not_accepted')
       }
       if (this.expectedEchoes.length > MAX_TRACKED_ECHOES) {
         this.expectedEchoes.shift()

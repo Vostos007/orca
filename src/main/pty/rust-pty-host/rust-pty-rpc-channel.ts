@@ -50,9 +50,9 @@ export class RustPtyRpcChannel {
     this.sendFrame(encodeJsonCommandFrame(command))
   }
 
-  sendChunkedWrite(ptyId: number, data: string, expectedFgPgid?: number): void {
-    if (this.isClosed() || this.stdin.destroyed) {
-      throw new Error('pty_write_channel_closed')
+  sendChunkedWrite(ptyId: number, data: string, expectedFgPgid?: number): boolean {
+    if (this.isClosed() || this.stdin.destroyed || this.stdin.errored !== null) {
+      return false
     }
     const bytes = Buffer.from(data, 'utf8')
     let queue = this.writeQueues.get(ptyId)
@@ -69,7 +69,7 @@ export class RustPtyRpcChannel {
         )
       }
       this.flushQueue()
-      throw new Error('pty_write_queue_saturated')
+      return false
     }
     for (let offset = 0; offset < bytes.length; offset += MAX_WRITE_CHUNK_BYTES) {
       const slice = bytes.subarray(offset, Math.min(bytes.length, offset + MAX_WRITE_CHUNK_BYTES))
@@ -81,6 +81,7 @@ export class RustPtyRpcChannel {
       queue.bytes += frame.length
     }
     this.flushQueue()
+    return !this.isClosed() && !this.stdin.destroyed && this.stdin.errored === null
   }
 
   dropPtyWrites(ptyId: number): void {
@@ -115,7 +116,12 @@ export class RustPtyRpcChannel {
   }
 
   private flushQueue(): void {
-    while (!this.waitingForDrain && !this.isClosed() && !this.stdin.destroyed) {
+    while (
+      !this.waitingForDrain &&
+      !this.isClosed() &&
+      !this.stdin.destroyed &&
+      this.stdin.errored === null
+    ) {
       const frame = this.nextFrame()
       if (!frame) {
         return

@@ -1,4 +1,3 @@
-import { writeSubprocessBestEffort } from '../pty-subprocess/subprocess-write-error'
 import type { Session } from './session'
 import { SessionShellReadyBarrier } from './session-shell-ready-barrier'
 import { SessionOutputPlane } from './session-output-plane'
@@ -42,12 +41,9 @@ export function createSessionOutputPipeline(
     suppressColorQueryReplies: agentSuppressesOscColorQueryReplies(opts.launchAgent),
     ...(opts.ownerBackend ? { ownerBackend: opts.ownerBackend } : {}),
     readForegroundGroup: subprocess.readForegroundGroup,
-    write: (data) => writeSubprocessBestEffort(() => subprocess.write(data)),
+    write: (data) => subprocess.write(data),
     ...(subprocess.fencedWrite
-      ? {
-          fencedWrite: (fgPgid: number, data: string) =>
-            writeSubprocessBestEffort(() => subprocess.fencedWrite?.(fgPgid, data))
-        }
+      ? { fencedWrite: (fgPgid: number, data: string) => subprocess.fencedWrite?.(fgPgid, data) }
       : {}),
     onEmission: (emission) => recoveryBarrier.accept(emission)
   })

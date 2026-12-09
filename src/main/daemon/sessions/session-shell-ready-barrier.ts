@@ -1,4 +1,3 @@
-import { writeSubprocessBestEffort } from '../pty-subprocess/subprocess-write-error'
 import { shellReadyMarkerComesFromLineEditor } from '../../../shared/terminal/output/shell-ready-marker-timing'
 import { extractOnlyTerminalQueryReplies } from '../../../shared/terminal/protocol/queries/terminal-query-reply'
 import {
@@ -76,7 +75,7 @@ export class SessionShellReadyBarrier {
       this.releaseDeviceAttributesResponder = installDeviceAttributesResponder({
         parser: responderParser,
         response: STARTUP_DA1_RESPONSE,
-        reply: (data) => writeSubprocessBestEffort(() => this.deps.subprocess.write(data))
+        reply: (data) => this.deps.subprocess.write(data)
       })
       deps.installDeviceAttributesFilter()
       this.readyTimer = setTimeout(() => {
@@ -254,12 +253,12 @@ export class SessionShellReadyBarrier {
     this.preReadyStdinQueue = []
     // Only clear a partial prompt line when the shell reached its line editor; on timeout an rc-file reader may still own stdin.
     if (this._state === 'ready' && this.typedAhead) {
-      writeSubprocessBestEffort(() => this.deps.subprocess.write(KILL_TYPED_LINE))
+      this.deps.subprocess.write(KILL_TYPED_LINE)
     }
     this.typedAhead = false
     for (const data of queued) {
       this.deps.noteQueuedInputWritten?.()
-      writeSubprocessBestEffort(() => this.deps.subprocess.write(data))
+      this.deps.subprocess.write(data)
     }
   }
 }

@@ -1,5 +1,4 @@
 import { createDaemonPtyPhysicalOwner } from './daemon-pty-physical-owner'
-import { failSubprocessWriteOrRethrow } from './subprocess-write-error'
 import type { DisposableNativePty } from './native-pty-spawn'
 import type * as pty from 'node-pty'
 import type { RecognizedAgentProcess } from '../../../shared/agent-status/process/agent-process-recognition'
@@ -76,6 +75,14 @@ export function createDaemonPtySubprocessHandle(args: {
   const failIo = (operation: 'write' | 'resize'): void => {
     ioFailed = true
     notifyInputClosed(`${operation}_failed`)
+  }
+  const runWrite = (fn: () => boolean | void): boolean => {
+    try {
+      return !dead && !ioFailed && !masterRetired && fn() !== false
+    } catch {
+      failIo('write')
+      return false
+    }
   }
   const clearMasterRetiredTimer = (): void => {
     if (masterRetiredTimer) {
@@ -191,26 +198,11 @@ export function createDaemonPtySubprocessHandle(args: {
     // Windows proves the agent pid on a full read; POSIX reads carry it in their evidence instead.
     foregroundAgent: () => (process.platform === 'win32' ? foreground.cachedAgent() : null),
     pendingForegroundRefresh: foreground.pendingForegroundRefresh,
-    write: (data) => {
-      if (!dead && !ioFailed && !masterRetired) {
-        try {
-          proc.write(data)
-        } catch (error) {
-          failSubprocessWriteOrRethrow(error, failIo)
-        }
-      }
-    },
+    write: (data) => runWrite(() => proc.write(data) as boolean | void),
     ...(nativeProc.fencedWrite
       ? {
-          fencedWrite: (expectedFgPgid: number, data: string) => {
-            if (!dead && !ioFailed && !masterRetired) {
-              try {
-                nativeProc.fencedWrite?.(expectedFgPgid, data)
-              } catch (error) {
-                failSubprocessWriteOrRethrow(error, failIo)
-              }
-            }
-          }
+          fencedWrite: (expectedFgPgid: number, data: string) =>
+            runWrite(() => nativeProc.fencedWrite?.(expectedFgPgid, data) as boolean | void)
         }
       : {}),
     isInputClosed: () => dead || ioFailed || masterRetired,
