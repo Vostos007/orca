@@ -207,13 +207,17 @@ export abstract class OrcaRuntimeWithSerializeMainTerminalBuffer extends OrcaRun
     this.recordRecentPtyOutput(ptyId, data)
     state.writeChain = state.writeChain
       .then(async () => {
+        const epoch = this.getProviderVisibleEpoch(ptyId)
         if (this.headlessTerminals.get(ptyId) !== state) {
           return
         }
         // Why: seed writes never set forwardQueryReplies — the main-side
         // replay guard. A snapshot containing old queries must answer no one.
         await state.emulator.write(data)
-        if (this.headlessTerminals.get(ptyId) !== state) {
+        if (
+          this.headlessTerminals.get(ptyId) !== state ||
+          this.getProviderVisibleEpoch(ptyId) !== epoch
+        ) {
           return
         }
         // Why only now: a reader comparing sequences must not take the unseeded grid as current.
@@ -221,7 +225,10 @@ export abstract class OrcaRuntimeWithSerializeMainTerminalBuffer extends OrcaRun
         // Replay kitty flags after seed data for deterministic parsing; both must remain silent to historical queries.
         if (typeof metadata.kittyKeyboardFlags === 'number') {
           await state.emulator.applyKittyKeyboardFlags(metadata.kittyKeyboardFlags)
-          if (this.headlessTerminals.get(ptyId) !== state) {
+          if (
+            this.headlessTerminals.get(ptyId) !== state ||
+            this.getProviderVisibleEpoch(ptyId) !== epoch
+          ) {
             return
           }
         }
