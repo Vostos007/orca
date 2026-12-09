@@ -279,14 +279,14 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
     allowProviderMainBuffer = false
   ): RuntimeHeadlessTerminal | null {
     const state = ptyId ? this.headlessTerminals.get(ptyId) : undefined
-    const providerOk =
-      !ptyId ||
-      !this.providerSnapshotPreferredPtys.has(ptyId) ||
-      (allowProviderMainBuffer &&
-        this.providerModeTrackersByPtyId.get(ptyId)?.isAlternateScreen === false)
-    return ptyId && state && providerOk && this.headlessHydrationState.get(ptyId) !== 'pending'
-      ? state
-      : null
+    const preferProvider = ptyId ? this.providerSnapshotPreferredPtys.has(ptyId) : false
+    const providerMainBuffer =
+      preferProvider &&
+      allowProviderMainBuffer &&
+      this.providerModeTrackersByPtyId.get(ptyId ?? '')?.isAlternateScreen === false
+    const hydration = ptyId ? this.headlessHydrationState.get(ptyId) : undefined
+    const hydrated = providerMainBuffer ? hydration === 'done' : hydration !== 'pending'
+    return state && (!preferProvider || providerMainBuffer) && hydrated ? state : null
   }
 
   protected async parseVisibleSnapshot(snapshot: {
