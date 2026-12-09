@@ -6,7 +6,9 @@ type HeadlessCopySource = Pick<
   | 'getPtyOutputSequence'
   | 'serializeRendererTerminalBuffer'
   | 'replaceHeadlessTerminalFromRendererSnapshotForRecovery'
->
+> & {
+  getProviderVisibleEpoch?: (ptyId: string) => number
+}
 
 /**
  * After a phone-sized seed is published, re-seed main's copy at desktop depth: desktop reveals repaint
@@ -23,6 +25,7 @@ export async function deepenHeadlessCopyToDesktopDepth(
   if (typeof seq !== 'number' || runtime.getPtyOutputSequence(ptyId) !== seq) {
     return false
   }
+  const epoch = runtime.getProviderVisibleEpoch?.(ptyId) ?? 0
   try {
     const desktop = await runtime.serializeRendererTerminalBuffer(ptyId, {
       scrollbackRows: DESKTOP_TERMINAL_SCROLLBACK_ROWS_DEFAULT
@@ -31,7 +34,8 @@ export async function deepenHeadlessCopyToDesktopDepth(
       !isCurrent() ||
       !desktop?.data ||
       desktop.seq !== seq ||
-      runtime.getPtyOutputSequence(ptyId) !== seq
+      runtime.getPtyOutputSequence(ptyId) !== seq ||
+      (runtime.getProviderVisibleEpoch?.(ptyId) ?? 0) !== epoch
     ) {
       return false
     }

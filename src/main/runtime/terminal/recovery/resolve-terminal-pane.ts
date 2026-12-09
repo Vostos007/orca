@@ -217,10 +217,17 @@ export abstract class OrcaRuntimeWithResolveTerminalPane extends OrcaRuntimeWith
     read: RuntimeTerminalRead,
     opts: { limit?: number } = {}
   ): Promise<RuntimeTerminalRead> {
-    const visibleState = await this.readVisibleTerminalState(ptyId)
-    const projection =
+    const epoch = this.getProviderVisibleEpoch(ptyId)
+    const rawVisible = await this.readVisibleTerminalState(ptyId)
+    const visibleState = this.getProviderVisibleEpoch(ptyId) === epoch ? rawVisible : null
+    const tailEpoch = this.getProviderVisibleEpoch(ptyId)
+    const rawProjection =
       visibleState ??
       (await this.readProviderTerminalTailLines(ptyId, opts.limit, { visibleScreenOnly: true }))
+    const projection =
+      visibleState || this.getProviderVisibleEpoch(ptyId) === tailEpoch
+        ? rawProjection
+        : { lines: [] }
     if (projection.lines.length === 0) {
       return { ...read, source: 'screen-unavailable' }
     }

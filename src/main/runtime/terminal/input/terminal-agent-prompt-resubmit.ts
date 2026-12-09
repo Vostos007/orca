@@ -216,13 +216,11 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
           continue
         }
         consecutiveGoneReads = 0
-        if (!blind) {
-          if (Date.now() >= deadline) {
-            if (launchpadExtensionMs === 0 || Date.now() >= hardDeadline) {
-              return resubmits
-            }
-            deadline = hardDeadline
+        if (!blind && Date.now() >= deadline) {
+          if (launchpadExtensionMs === 0 || Date.now() >= hardDeadline) {
+            return resubmits
           }
+          deadline = hardDeadline
         }
         // The turn-start and permission verdict runs before the admission hook: nothing async may
         // sit between the hook's answer and the Enter it admits.
@@ -233,6 +231,9 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
         // and the verdict above already ran, so what its await repaints or revokes is judged
         // synchronously below, never through another async read that would reopen the window.
         await options.beforeWrite?.(ptyId)
+        if (!blind && Date.now() >= (launchpadExtensionMs === 0 ? deadline : hardDeadline)) {
+          return resubmits
+        }
         // Zero awaits from here to the write dispatch: the live grid, the permission facts and the
         // recipients are rechecked synchronously, so a dialog or revocation landing under the
         // hook's await cannot slip between the admission answer and the Enter it admitted.

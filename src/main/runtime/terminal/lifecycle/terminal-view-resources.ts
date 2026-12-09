@@ -167,6 +167,10 @@ export abstract class OrcaRuntimeWithFitOverrideListeners extends OrcaRuntimeWit
   protected providerVisibleStateByPtyId = new Map<string, RuntimeVisibleTerminalState>()
   protected providerVisibleEpochByPtyId = new Map<string, number>()
 
+  getProviderVisibleEpoch(ptyId: string): number {
+    return this.providerVisibleEpochByPtyId.get(ptyId) ?? 0
+  }
+
   protected providerVisibleStateReadsByPtyId = new Map<
     string,
     { generation: number; promise: Promise<RuntimeVisibleTerminalState | null> }
