@@ -249,6 +249,7 @@ export abstract class OrcaRuntimeWithCaptureProviderTerminalBuffer extends OrcaR
     snapshotOptions: RuntimeProviderSnapshotReadOptions = {}
   ): Promise<RuntimeTerminalProjection> {
     const generation = this.getPtyLifecycleGeneration(ptyId)
+    const epoch = this.providerVisibleEpochByPtyId.get(ptyId) ?? 0
     const lineLimit = terminalReadLimit(limit, DEFAULT_TERMINAL_READ_LIMIT)
     const snapshot = await this.serializeProviderTerminalBuffer(
       ptyId,
@@ -264,6 +265,7 @@ export abstract class OrcaRuntimeWithCaptureProviderTerminalBuffer extends OrcaR
       const projection = snapshot.visibleProjection ?? (await this.parseVisibleSnapshot(snapshot))
       // Live bytes ordered after the provider frame make that frame stale.
       return this.ptyLifecycleGenerationById.get(ptyId) === generation &&
+        (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) === epoch &&
         this.getPtyOutputSequence(ptyId) <= snapshot.seq
         ? projection
         : { lines: [] }
@@ -281,6 +283,7 @@ export abstract class OrcaRuntimeWithCaptureProviderTerminalBuffer extends OrcaR
       await emulator.write(data)
       const projection = projectTerminalTailLines(emulator, lineLimit)
       return this.ptyLifecycleGenerationById.get(ptyId) === generation &&
+        (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) === epoch &&
         this.getPtyOutputSequence(ptyId) <= snapshot.seq
         ? projection
         : { lines: [] }

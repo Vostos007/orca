@@ -269,6 +269,7 @@ export abstract class OrcaRuntimeWithRecordAgentPromptLifecycleState extends Orc
       this.providerVisibleRetryAtByPtyId.delete(ptyId)
       this.providerVisibleStateReadsByPtyId.delete(ptyId)
       this.providerBufferAcquisitionsByPtyId.delete(ptyId)
+      this.providerModeTrackersByPtyId.delete(ptyId)
     } else if (providerSequence.generation === 'reset') {
       this.providerSnapshotPreferredPtys.delete(ptyId)
     }
