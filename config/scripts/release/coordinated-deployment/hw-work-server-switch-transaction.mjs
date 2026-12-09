@@ -117,13 +117,17 @@ export async function switchTransaction({
     if (operation === 'rollback') {
       fenced(status)
       requireSwitch(
-        record.phase === 'switching' &&
+        (record.phase === 'switching' || record.phase === 'rolling-back') &&
           status.incumbentId === null &&
           [record.incumbent.slot, record.candidate.slot].includes(await current()),
         'Rollback requires a fenced, confirmed stopped service; no action was replayed'
       )
-      await advance('rolling-back')
-      await replacePointer(pointer, record.incumbent.slot)
+      if (record.phase !== 'rolling-back') {
+        await advance('rolling-back')
+      }
+      if ((await current()) !== record.incumbent.slot) {
+        await replacePointer(pointer, record.incumbent.slot)
+      }
       await authority('start', { ...record, target: record.incumbent })
       record.result = 'rolled-back'
       return finish(await inspect())
