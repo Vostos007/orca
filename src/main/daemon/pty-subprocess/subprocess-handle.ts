@@ -1,4 +1,5 @@
 import { createDaemonPtyPhysicalOwner } from './daemon-pty-physical-owner'
+import { failSubprocessWriteOrRethrow } from './subprocess-write-error'
 import type { DisposableNativePty } from './native-pty-spawn'
 import type * as pty from 'node-pty'
 import type { RecognizedAgentProcess } from '../../../shared/agent-status/process/agent-process-recognition'
@@ -191,13 +192,12 @@ export function createDaemonPtySubprocessHandle(args: {
     foregroundAgent: () => (process.platform === 'win32' ? foreground.cachedAgent() : null),
     pendingForegroundRefresh: foreground.pendingForegroundRefresh,
     write: (data) => {
-      if (dead || ioFailed || masterRetired) {
-        return
-      }
-      try {
-        proc.write(data)
-      } catch {
-        failIo('write')
+      if (!dead && !ioFailed && !masterRetired) {
+        try {
+          proc.write(data)
+        } catch (error) {
+          failSubprocessWriteOrRethrow(error, failIo)
+        }
       }
     },
     ...(nativeProc.fencedWrite
@@ -206,8 +206,8 @@ export function createDaemonPtySubprocessHandle(args: {
             if (!dead && !ioFailed && !masterRetired) {
               try {
                 nativeProc.fencedWrite?.(expectedFgPgid, data)
-              } catch {
-                failIo('write')
+              } catch (error) {
+                failSubprocessWriteOrRethrow(error, failIo)
               }
             }
           }
