@@ -64,14 +64,19 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
     if (pending?.generation === generation) {
       return pending.promise
     }
-    let entry: { generation: number; promise: Promise<RuntimeVisibleTerminalState | null> }
-    const promise = this.loadVisibleTerminalState(ptyId)
-      .then((res) => (this.isProviderCaptureCurrent(ptyId, generation, epoch) ? res : null))
-      .finally(() => {
+    let entry:
+      | { generation: number; promise: Promise<RuntimeVisibleTerminalState | null> }
+      | undefined
+    const promise = (async () => {
+      try {
+        const res = await this.loadVisibleTerminalState(ptyId)
+        return this.isProviderCaptureCurrent(ptyId, generation, epoch) ? res : null
+      } finally {
         if (this.providerVisibleStateReadsByPtyId.get(ptyId) === entry) {
           this.providerVisibleStateReadsByPtyId.delete(ptyId)
         }
-      })
+      }
+    })()
     entry = { generation, promise }
     this.providerVisibleStateReadsByPtyId.set(ptyId, entry)
     return promise
@@ -273,18 +278,13 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
   }
 
   protected readWholeScreenModel(ptyId: string | null | undefined): RuntimeHeadlessTerminal | null {
-    if (!ptyId) {
-      return null
-    }
-    const state = this.headlessTerminals.get(ptyId)
-    if (
-      !state ||
-      this.providerSnapshotPreferredPtys.has(ptyId) ||
-      this.headlessHydrationState.get(ptyId) === 'pending'
-    ) {
-      return null
-    }
-    return state
+    const state = ptyId ? this.headlessTerminals.get(ptyId) : undefined
+    return ptyId &&
+      state &&
+      !this.providerSnapshotPreferredPtys.has(ptyId) &&
+      this.headlessHydrationState.get(ptyId) !== 'pending'
+      ? state
+      : null
   }
 
   protected async parseVisibleSnapshot(snapshot: {

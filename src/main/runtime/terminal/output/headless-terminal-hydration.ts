@@ -157,7 +157,10 @@ export abstract class OrcaRuntimeWithMaybeHydrateHeadlessFromRenderer extends Or
         // Hydration is best-effort. Live writes continue via the same
         // writeChain that this catch-arm leaves intact.
       } finally {
-        if (this.headlessTerminals.get(ptyId) === state) {
+        if (
+          this.headlessTerminals.get(ptyId) === state &&
+          (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) === epoch
+        ) {
           this.headlessHydrationState.set(ptyId, 'done')
         }
       }
