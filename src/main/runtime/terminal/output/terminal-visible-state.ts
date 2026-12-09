@@ -140,6 +140,9 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
     }
     this.providerVisibleRetryAtByPtyId.delete(ptyId)
     if (this.providerSnapshotsWithLiveModeTransition.has(snapshot)) {
+      if (this.providerSnapshotPreferredPtys.has(ptyId)) {
+        return null
+      }
       // Why: the provider frame can predate a mode switch observed while its
       // RPC was pending; the ordered live emulator owns the post-switch grid.
       const liveState = await this.readHeadlessVisibleTerminalState(ptyId)
