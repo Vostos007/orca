@@ -1,3 +1,4 @@
+import { writeSubprocessBestEffort } from '../pty-subprocess/subprocess-write-error'
 import { isPowerShellProcess } from '../../../shared/agent-status/process/shell-process-detection'
 import type { SubprocessHandle } from './session-subprocess-handle'
 
@@ -22,5 +23,5 @@ export function nudgePowerShellPromptRepaint(deps: PowerShellPromptRepaintDeps):
   if (!deps.isCursorOnEmptyPromptLine()) {
     return
   }
-  deps.subprocess.write('\x0c')
+  writeSubprocessBestEffort(() => deps.subprocess.write('\x0c'))
 }

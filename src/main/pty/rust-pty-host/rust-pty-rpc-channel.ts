@@ -52,7 +52,7 @@ export class RustPtyRpcChannel {
 
   sendChunkedWrite(ptyId: number, data: string, expectedFgPgid?: number): void {
     if (this.isClosed() || this.stdin.destroyed) {
-      return
+      throw new Error('pty_write_channel_closed')
     }
     const bytes = Buffer.from(data, 'utf8')
     let queue = this.writeQueues.get(ptyId)
