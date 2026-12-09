@@ -185,10 +185,11 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
       return null
     }
     const generation = this.getPtyLifecycleGeneration(ptyId)
+    const epoch = this.providerVisibleEpochByPtyId.get(ptyId) ?? 0
     await state.writeChain
     if (
       this.headlessTerminals.get(ptyId) !== state ||
-      this.getPtyLifecycleGeneration(ptyId) !== generation
+      !this.isProviderCaptureCurrent(ptyId, generation, epoch)
     ) {
       return null
     }
@@ -204,19 +205,20 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
     ptyId: string
   ): Promise<RuntimeVisibleTerminalState | null | undefined> {
     const generation = this.getPtyLifecycleGeneration(ptyId)
+    const epoch = this.providerVisibleEpochByPtyId.get(ptyId) ?? 0
     const screen = await withTimeout(
       this.readVisibleTerminalState(ptyId),
       TERMINAL_INTERACTIVE_WAIT_PROBE_TIMEOUT_MS,
       null
     )
-    if (generation !== this.getPtyLifecycleGeneration(ptyId)) {
-      return undefined
-    }
-    return screen &&
-      screen.generation === generation &&
-      screen.sequence >= this.getPtyOutputSequence(ptyId)
-      ? screen
-      : null
+    return generation !== this.ptyLifecycleGenerationById.get(ptyId)
+      ? undefined
+      : screen &&
+          this.isProviderCaptureCurrent(ptyId, generation, epoch) &&
+          screen.generation === generation &&
+          screen.sequence >= this.getPtyOutputSequence(ptyId)
+        ? screen
+        : null
   }
 
   /** Synchronous visible grid of the live emulator, for tui-idle body evidence. Null when the
