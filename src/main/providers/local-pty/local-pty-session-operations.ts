@@ -28,8 +28,12 @@ import type { PtyProcessInfo } from '../pty/process-info'
 
 export function writeLocalPty(id: string, data: string): boolean {
   // Hold private DSR/OSC replies through cooked-mode echo; CPR/DA cannot overtake held replies (#13137, #7329, #15559).
-  if (startupIngressByPty.get(id)?.answerLiveQueryReply(data)) {
+  const queryReply = startupIngressByPty.get(id)?.deliverLiveQueryReply(data)
+  if (queryReply === 'accepted') {
     return true
+  }
+  if (queryReply === 'rejected') {
+    return false
   }
   const proc = ptyProcesses.get(id)
   if (!proc) {

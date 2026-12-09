@@ -131,7 +131,14 @@ export class Session extends SessionProcessInspection {
 
   write(data: string): void {
     // Human input must reach rc-file readers while automatic startup commands wait for readiness.
-    if (this.isAlive && !this._disposed && !this.startupIngress.answerLiveQueryReply(data)) {
+    if (!this.isAlive || this._disposed) {
+      return
+    }
+    const queryReply = this.startupIngress.deliverLiveQueryReply(data)
+    if (queryReply === 'rejected') {
+      throw new Error('pty_write_not_accepted')
+    }
+    if (queryReply === 'not_matched') {
       this.output.noteActivity()
       this.recoveryBarrier.forgetIdlePromptOnInput()
       this.focusReport.observeInput(data, this.recoveryBarrier.focusReportingArming)

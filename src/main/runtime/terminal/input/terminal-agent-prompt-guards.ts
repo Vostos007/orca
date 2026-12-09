@@ -1,3 +1,4 @@
+import { readSyncPromptGuardScreen } from './terminal-agent-prompt-sync-screen'
 import { AgentPromptPermissionReturnedError } from './agent-prompt-permission-hold'
 import type {
   AgentPromptActivity,
@@ -11,10 +12,7 @@ import { assertAgentPromptRequestActive, waitForAgentPromptPromise } from './age
 import { OrcaRuntimeWithAgentPromptSettlement } from './terminal-agent-prompt-settlement'
 import { detectTerminalWaitBlockedReason } from '../wait/terminal-wait-detection'
 import { isHeadlessScreenLagging } from '../wait/blocked-tail-screen-clear'
-import {
-  projectTerminalVisibleLines,
-  restoreProjectedComposerDraft
-} from '../../../daemon/emulation/terminal-screen-projection'
+import { restoreProjectedComposerDraft } from '../../../daemon/emulation/terminal-screen-projection'
 import { isHeldAgentPromptDraft } from '../../../../shared/agent-launch/startup/agent-prompt-injection'
 import type { RuntimeTerminalWaitBlockedReason } from '../../../../shared/terminal/runtime/runtime-terminal-contracts'
 import type { RuntimeTerminalPromptSubmitHold } from '../../../../shared/terminal/runtime/runtime-terminal-send-contract'
@@ -76,11 +74,11 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
     permissionBaseline: AgentPromptActivity,
     options: RuntimeAgentPromptWriteOptions
   ): Promise<void> {
-    if (options.withholdSubmitOnDialog !== true || options.acknowledgeWrite !== true) {
-      return
-    }
-    const hold = await this.readAgentPromptSubmitHold(handle, ptyId, permissionBaseline, [], true)
-    if (hold) {
+    if (
+      options.withholdSubmitOnDialog === true &&
+      options.acknowledgeWrite === true &&
+      (await this.readAgentPromptSubmitHold(handle, ptyId, permissionBaseline, [], true))
+    ) {
       throw new Error('agent_prompt_blocked')
     }
   }
@@ -310,18 +308,14 @@ export abstract class OrcaRuntimeWithAgentPromptWriteGuards extends OrcaRuntimeW
     if (typedAt !== null && typedAt >= pastedAt) {
       return 'terminal-input'
     }
-    // Missing or lagging local screen state fails closed instead of answering an unseen dialog.
-    const state = this.providerSnapshotPreferredPtys.has(ptyId)
-      ? null
-      : this.readWholeScreenModel(ptyId)
-    const screen = this.providerSnapshotPreferredPtys.has(ptyId)
-      ? this.readCurrentProviderVisibleState(ptyId)
-      : state &&
-          state.unrepaintedReflowGrid === undefined &&
-          !state.emulator.isSynchronizedOutput &&
-          state.outputSequence >= this.getPtyOutputSequence(ptyId)
-        ? projectTerminalVisibleLines(state.emulator)
-        : null
+    const screen = readSyncPromptGuardScreen({
+      preferProvider: this.providerSnapshotPreferredPtys.has(ptyId),
+      providerInMainBuffer:
+        this.providerModeTrackersByPtyId.get(ptyId)?.isAlternateScreen === false,
+      readProviderCached: () => this.readCurrentProviderVisibleState(ptyId),
+      readWholeScreenModel: () => this.readWholeScreenModel(ptyId),
+      outputSequence: this.getPtyOutputSequence(ptyId)
+    })
     return screen === null
       ? 'agent-interactive-prompt'
       : (readSubmitHoldOnScreen(screen, briefDrafts) ??

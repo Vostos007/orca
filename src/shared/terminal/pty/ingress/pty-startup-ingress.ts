@@ -6,7 +6,7 @@ import { PtyStartupReplyDelivery } from './pty-startup-reply-delivery'
 import { PtyQueryAskerWait } from './pty-query-asker-wait'
 import type { PtyQueryAskerVerdict } from './pty-query-asker-presence'
 import { PtyIngressTornHolds } from './pty-ingress-torn-holds'
-import { deliverTerminalQueryReplyPayload } from './terminal-query-reply-delivery'
+import { deliverTerminalQueryReplyPayloadOutcome as deliverReplyOutcome } from './terminal-query-reply-delivery'
 import {
   combinePtyIngressSourceSpans,
   slicePtyIngressSourceSpan,
@@ -101,11 +101,12 @@ export class PtyStartupIngress {
     return this.rawHighWater
   }
 
-  answerLiveQueryReply(reply: string): boolean {
-    return !this.closed && reply.length > 0
-      ? deliverTerminalQueryReplyPayload(reply, this.delivery, this.colorQueries.suppressesReplies)
-      : false
-  }
+  deliverLiveQueryReply = (reply: string) =>
+    !this.closed && reply.length > 0
+      ? deliverReplyOutcome(reply, this.delivery, this.colorQueries.suppressesReplies)
+      : ('not_matched' as const)
+  answerLiveQueryReply = (reply: string): boolean =>
+    this.deliverLiveQueryReply(reply) === 'accepted'
 
   drainAndClose(): number {
     this.enqueue({ kind: 'teardown' })
