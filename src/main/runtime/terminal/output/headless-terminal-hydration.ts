@@ -96,9 +96,13 @@ export abstract class OrcaRuntimeWithMaybeHydrateHeadlessFromRenderer extends Or
     this.headlessTerminals.set(ptyId, state)
 
     // Queue seed before live writes on the same state; awaiting before publishing state would lose concurrent bytes.
+    const epoch = this.providerVisibleEpochByPtyId.get(ptyId) ?? 0
     let seeded = false
     state.writeChain = state.writeChain.then(async () => {
-      if (this.headlessTerminals.get(ptyId) !== state) {
+      if (
+        this.headlessTerminals.get(ptyId) !== state ||
+        (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) !== epoch
+      ) {
         return
       }
       try {
@@ -109,6 +113,7 @@ export abstract class OrcaRuntimeWithMaybeHydrateHeadlessFromRenderer extends Or
         })
         if (
           this.headlessTerminals.get(ptyId) !== state ||
+          (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) !== epoch ||
           !rendered ||
           rendered.data.length === 0
         ) {
@@ -123,7 +128,10 @@ export abstract class OrcaRuntimeWithMaybeHydrateHeadlessFromRenderer extends Or
           state.emulator.resize(rendered.cols, rendered.rows)
         }
         await state.emulator.write(rendered.data)
-        if (this.headlessTerminals.get(ptyId) !== state) {
+        if (
+          this.headlessTerminals.get(ptyId) !== state ||
+          (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) !== epoch
+        ) {
           return
         }
         // Why: the renderer parsed live bytes queued behind this seed while serializing; writing them again doubles TUI frames and splits escapes.

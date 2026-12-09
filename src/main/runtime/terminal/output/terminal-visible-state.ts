@@ -59,16 +59,19 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
     ptyId: string
   ): Promise<RuntimeVisibleTerminalState | null> {
     const generation = this.getPtyLifecycleGeneration(ptyId)
+    const epoch = this.providerVisibleEpochByPtyId.get(ptyId) ?? 0
     const pending = this.providerVisibleStateReadsByPtyId.get(ptyId)
     if (pending?.generation === generation) {
       return pending.promise
     }
     let entry: { generation: number; promise: Promise<RuntimeVisibleTerminalState | null> }
-    const promise = this.loadVisibleTerminalState(ptyId).finally(() => {
-      if (this.providerVisibleStateReadsByPtyId.get(ptyId) === entry) {
-        this.providerVisibleStateReadsByPtyId.delete(ptyId)
-      }
-    })
+    const promise = this.loadVisibleTerminalState(ptyId)
+      .then((res) => (this.isProviderCaptureCurrent(ptyId, generation, epoch) ? res : null))
+      .finally(() => {
+        if (this.providerVisibleStateReadsByPtyId.get(ptyId) === entry) {
+          this.providerVisibleStateReadsByPtyId.delete(ptyId)
+        }
+      })
     entry = { generation, promise }
     this.providerVisibleStateReadsByPtyId.set(ptyId, entry)
     return promise
@@ -77,15 +80,9 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
   protected async loadVisibleTerminalState(
     ptyId: string
   ): Promise<RuntimeVisibleTerminalState | null> {
-    if (!this.providerSnapshotPreferredPtys.has(ptyId)) {
-      return this.readHeadlessVisibleTerminalState(ptyId)
-    }
-
-    const cached = this.readCurrentProviderVisibleState(ptyId)
-    if (cached) {
-      return cached
-    }
-    return this.captureProviderVisibleState(ptyId)
+    return this.providerSnapshotPreferredPtys.has(ptyId)
+      ? (this.readCurrentProviderVisibleState(ptyId) ?? this.captureProviderVisibleState(ptyId))
+      : this.readHeadlessVisibleTerminalState(ptyId)
   }
 
   /** The provider's last frame while no later output or mode switch has outdated it. */
