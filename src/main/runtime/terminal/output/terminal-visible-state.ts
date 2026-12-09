@@ -101,7 +101,7 @@ export abstract class OrcaRuntimeWithVisibleSnapshotPreview extends OrcaRuntimeW
 
   private isProviderCaptureCurrent(ptyId: string, generation: number, epoch: number): boolean {
     return (
-      this.getPtyLifecycleGeneration(ptyId) === generation &&
+      this.ptyLifecycleGenerationById.get(ptyId) === generation &&
       (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) === epoch
     )
   }

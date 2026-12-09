@@ -56,11 +56,16 @@ export abstract class OrcaRuntimeWithCaptureProviderTerminalBuffer extends OrcaR
     liveModeScan.pendingCaptures++
     const liveModeTracker = liveModeScan.tracker
     const captureStart = liveModeTracker.scanPosition
+    const epoch = this.providerVisibleEpochByPtyId.get(ptyId) ?? 0
     try {
       // Why: daemon PTYs survive an app relaunch before any renderer mounts.
       // Mobile still needs their retained history without navigating desktop.
       const snapshot = await this.ptyController?.serializeProviderBuffer?.(ptyId, opts)
-      if (!snapshot || this.ptyLifecycleGenerationById.get(ptyId) !== generation) {
+      if (
+        !snapshot ||
+        this.ptyLifecycleGenerationById.get(ptyId) !== generation ||
+        (this.providerVisibleEpochByPtyId.get(ptyId) ?? 0) !== epoch
+      ) {
         return null
       }
       const snapshotModeTracker = new TerminalKittyKeyboardModeTracker()
